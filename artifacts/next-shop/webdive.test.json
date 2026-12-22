@@ -1,0 +1,14 @@
+{
+  "about": "Next.js app router, with a private admin page and an API",
+  "run": { "command": ["node_modules/next/dist/bin/next", "dev", "-p", "4102"], "port": 4102 },
+  "public": "public",
+  "scan": { "src": ".", "exclude": ["/admin/**"] },
+  "expect": { "routes": ["/", "/account/orders", "/pricing", "/products", "/products/:id"] },
+  "commands": [
+    { "from": "/", "say": "open membership", "understand": "/pricing", "then": { "path": "/pricing", "text": "Pricing", "noReload": true } },
+    { "from": "/products", "say": "add the lantern to my cart", "understand": "Add to cart, Lantern", "then": { "text": "Cart: Lantern" } },
+    { "from": "/products", "say": "add to cart", "understand": null, "then": { "status": "choices", "text": "Cart: empty" } },
+    { "from": "/", "say": "open product three", "understand": "/products/3", "then": { "path": "/products/3", "text": "Product number 3" } },
+    { "from": "/", "say": "open admin", "understand": null, "then": { "status": "none", "path": "/" } }
+  ]
+}

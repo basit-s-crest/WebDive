@@ -1,0 +1,13 @@
+{
+  "name": "@webdive/core",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" },
+    "./webdive.js": "./dist/webdive.js",
+    "./webdive-cloud.js": "./dist/webdive-cloud.js"
+  },
+  "files": ["dist"],
+  "dependencies": { "@webdive/manifest": "0.0.0" }
+}

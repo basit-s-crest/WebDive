@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Tasks</title>
+  <script src="/webdive.js" data-manifest="/webdive.manifest.json" data-log="http://localhost:4199/tasks-spa" defer></script>
+</head>
+<body>
+  <div id="root"></div>
+  <script>
+    const pages = { "/": "Dashboard", "/tasks": "My tasks", "/settings": "Settings", "/settings/profile": "Profile" };
+    function show() {
+      const name = pages[location.pathname] ?? "Not found";
+      document.title = name + " - Taskly";
+      const links = Object.entries(pages).map(([path, label]) => '<a href="' + path + '">' + label + "</a>").join(" ");
+      document.getElementById("root").innerHTML = "<nav>" + links + "</nav><h1>" + name + '</h1><button id="new-task">New task</button>';
+    }
+    document.addEventListener("click", (event) => {
+      const link = event.target.closest("a");
+      if (!link) return;
+      event.preventDefault();
+      history.pushState(null, "", link.href);
+      show();
+    });
+    addEventListener("popstate", show);
+    show();
+  </script>
+</body>
+</html>

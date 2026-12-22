@@ -1,0 +1,13 @@
+{
+  "about": "Vue Router app built with Vite",
+  "run": { "command": ["node_modules/vite/bin/vite.js", "--port", "4103", "--strictPort"], "port": 4103 },
+  "public": "public",
+  "scan": { "src": "." },
+  "expect": { "routes": ["/", "/appointments", "/doctors", "/doctors/:doctorId"] },
+  "commands": [
+    { "from": "/", "say": "book a visit", "understand": "/appointments", "then": { "path": "/appointments", "noReload": true } },
+    { "from": "/", "say": "show me doctor two", "understand": "/doctors/2", "then": { "path": "/doctors/2", "text": "Doctor 2" } },
+    { "from": "/appointments", "say": "click morning", "understand": "Morning", "then": { "text": "Chosen time: morning" } },
+    { "from": "/appointments", "say": "cancel visit", "understand": "Cancel visit", "then": { "status": "confirm", "text": "Chosen time: none" } }
+  ]
+}

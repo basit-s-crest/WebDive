@@ -1,0 +1,11 @@
+{
+  "about": "Single-page app with no source project, so it is read by crawling in a browser",
+  "run": { "static": true, "singlePage": true, "port": 4101 },
+  "public": ".",
+  "scan": { "url": true, "render": true },
+  "expect": { "routes": ["/", "/settings", "/settings/profile", "/tasks"] },
+  "commands": [
+    { "from": "/", "say": "open my tasks", "understand": "/tasks", "then": { "path": "/tasks", "text": "My tasks", "noReload": true } },
+    { "from": "/tasks", "say": "take me to my profile", "understand": "/settings/profile", "then": { "path": "/settings/profile", "noReload": true } }
+  ]
+}

@@ -1,0 +1,32 @@
+{
+  "about": "React form with every kind of field, including ones voice must not touch",
+  "run": { "command": ["node_modules/vite/bin/vite.js", "--port", "4105", "--strictPort"], "port": 4105 },
+  "public": "public",
+  "scan": { "src": "." },
+  "expect": { "routes": ["/", "/join"] },
+  "commands": [
+    { "from": "/", "say": "become a member", "understand": "/join", "then": { "path": "/join", "noReload": true } },
+    { "from": "/join", "say": "type John Smith in the full name field", "understand": "Full name", "then": { "text": "\"fullName\":\"John Smith\"" } },
+    { "from": "/join", "say": "set email address to john dot smith at gmail dot com", "understand": "Email address", "then": { "text": "\"email\":\"john.smith@gmail.com\"" } },
+    { "from": "/join", "say": "enter 98765 43210 in mobile number", "understand": "Mobile number", "then": { "text": "\"phone\":\"9876543210\"" } },
+    { "from": "/join", "say": "set my age to twenty five", "understand": "Age", "then": { "text": "\"age\":\"25\"" } },
+    { "from": "/join", "say": "set age to very old", "understand": "Age", "then": { "status": "none", "text": "\"age\":\"\"" } },
+    { "from": "/join", "say": "set the start date to 5th of March 2027", "understand": "Start date", "then": { "text": "\"start\":\"2027-03-05\"" } },
+    { "from": "/join", "say": "choose India as the country", "understand": "India", "then": { "text": "\"country\":\"in\"" } },
+    { "from": "/join", "say": "select united states", "understand": "United States", "then": { "text": "\"country\":\"us\"" } },
+    { "from": "/join", "say": "choose family", "understand": "Family", "then": { "text": "\"plan\":\"Family\"" } },
+    { "from": "/join", "say": "tick I agree", "understand": "I agree to the terms and conditions", "then": { "text": "\"terms\":true" } },
+    { "from": "/join", "before": ["tick send me news"], "say": "untick send me news", "understand": "Send me news", "then": { "text": "\"news\":false" } },
+    { "from": "/join", "say": "type Pune in city", "understand": null, "then": { "status": "choices", "text": "\"homeCity\":\"\",\"workCity\":\"\"" } },
+    { "from": "/join", "say": "type Pune in work city", "understand": "City", "then": { "text": "\"homeCity\":\"\",\"workCity\":\"Pune\"" } },
+    { "from": "/join", "before": ["type I read a lot in about you"], "say": "type mostly history", "understand": "About you", "then": { "text": "\"about\":\"I read a lot mostly history\"" } },
+    { "from": "/join", "before": ["type Jon in full name"], "say": "undo that", "understand": "Full name", "then": { "text": "\"fullName\":\"\"" } },
+    { "from": "/join", "before": ["type Jon in full name"], "say": "next field", "understand": "Email address", "then": {} },
+    { "from": "/join", "before": ["type Asha in full name"], "say": "press enter", "understand": "Enter", "then": { "text": "Welcome, Asha!" } },
+    { "from": "/join", "say": "submit the form", "understand": "Join now", "then": { "status": "none" } },
+    { "from": "/join", "say": "type secret123 in the password field", "heard": "(hidden)", "understand": "Password", "then": { "status": "none", "text": "\"password\":\"\"" } },
+    { "from": "/join", "say": "enter 4111 1111 in card number", "heard": "(hidden)", "understand": "Card number", "then": { "status": "none", "text": "\"card\":\"\"" } },
+    { "from": "/join", "say": "type 42 in the staff code field", "heard": "(hidden)", "understand": "Staff code", "then": { "status": "none", "text": "\"staff\":\"\"" } },
+    { "from": "/join", "before": ["type Asha in full name"], "say": "delete my answers", "understand": "Delete my answers", "then": { "status": "confirm", "text": "\"fullName\":\"Asha\"" } }
+  ]
+}

@@ -1,0 +1,22 @@
+{
+  "name": "@webdive/cli",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "bin": {
+    "webdive": "./bin/webdive.js"
+  },
+  "dependencies": {
+    "@webdive/manifest": "0.0.0",
+    "@webdive/scanner": "0.0.0"
+  }
+}

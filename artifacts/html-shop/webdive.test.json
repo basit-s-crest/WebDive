@@ -1,0 +1,15 @@
+{
+  "about": "Plain HTML pages, each a full page load",
+  "run": { "static": true, "port": 4100 },
+  "public": ".",
+  "scan": { "dir": "." },
+  "expect": { "routes": ["/", "/account/orders", "/contact", "/pricing", "/products", "/products/:id"] },
+  "commands": [
+    { "from": "/", "say": "open pricing", "understand": "/pricing", "then": { "path": "/pricing" } },
+    { "from": "/", "say": "show me product two", "understand": "/products/2", "then": { "path": "/products/2" } },
+    { "from": "/", "say": "go to my orders", "understand": "/account/orders", "then": { "path": "/account/orders" } },
+    { "from": "/pricing", "say": "search for red shoes", "understand": "red shoes", "then": { "path": "/pricing" } },
+    { "from": "/contact", "say": "log out", "understand": "/logout", "then": { "status": "confirm", "path": "/contact" } },
+    { "from": "/", "say": "what time is dinner tonight", "understand": null, "then": { "status": "none", "path": "/" } }
+  ]
+}

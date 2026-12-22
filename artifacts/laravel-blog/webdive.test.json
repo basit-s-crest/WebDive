@@ -1,0 +1,5 @@
+{
+  "about": "Laravel source only. Running it needs PHP, so only the context phase is tested",
+  "scan": { "src": ".", "exclude": ["/admin/**"] },
+  "expect": { "routes": ["/", "/authors/:author", "/posts", "/posts/:id"] }
+}

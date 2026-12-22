@@ -1,0 +1,31 @@
+{
+  "name": "webdive-monorepo",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "build": "tsc -b && vite build -c packages/core/vite.config.ts && vite build -c packages/core/vite.config.ts --mode cloud",
+    "test": "npm run build && vitest run",
+    "test:context": "npm run build && vitest run test/1-context",
+    "test:listen": "npm run build && vitest run test/2-listen",
+    "test:understand": "npm run build && vitest run test/3-understand",
+    "test:act": "npm run build && vitest run test/4-act",
+    "test:sites": "npm run build && vitest run test/sites.test.ts",
+    "site": "npm run build && node --env-file-if-exists=.env test/support/run-site.ts"
+  },
+  "devDependencies": {
+    "@colbymchenry/codegraph": "^1.6.7",
+    "@types/node": "^26.6.12",
+    "playwright-core": "^1.66.1",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2",
+    "@webdive/manifest": "0.0.0",
+    "@webdive/scanner": "0.0.0",
+    "@webdive/server": "0.0.0"
+  }
+}

@@ -1,0 +1,1 @@
+{ "files": [], "references": [{ "path": "packages/manifest" }, { "path": "packages/scanner" }, { "path": "packages/cli" }, { "path": "packages/core" }, { "path": "packages/server" }] }

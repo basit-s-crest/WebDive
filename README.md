@@ -1,1 +1,179 @@
-# WebDIve
+# WebDive
+
+Voice control for any website. Add one script, and visitors can say "open pricing", "show product 42", "add the lantern to my cart" or "set city to Pune".
+
+- **Works with any stack.** It runs on the finished page, so the site can be built with any language or framework.
+- **Learns the site by itself.** A scan reads the routes from the source code, or crawls the running site.
+- **No AI model needed.** Commands are matched in the browser, with no cost per command.
+- **Small.** About 15 KB compressed.
+- **Careful.** It never fills in passwords or payment details, and asks before risky actions.
+
+> **Status: early development.** It is not on npm yet, so use it from this repository. The mic button is a placeholder design.
+
+**Contents:** [How it works](#how-it-works) · [Quick start](#quick-start) · [Add it to a site](#add-it-to-a-site) · [What people can say](#what-people-can-say) · [Speech to text](#speech-to-text) · [Adjust it](#adjust-it) · [Debugging](#find-out-why-something-went-wrong) · [Limits](#limits) · [Development](#development) · [Status](#status)
+
+## How it works
+
+```
+Before the site ships                         In the visitor's browser
+
+source code ── CodeGraph ─┐                   mic ── speech to text
+                          ├── site map ─────────────► match ── act
+running site ── crawl ────┘                             ▲
+                                              buttons, links and fields
+                                              on the current page
+```
+
+1. **Context:** a scan gathers pages and their names into `webdive.manifest.json`, the site map.
+2. **Listen:** speech becomes text, in the browser or through a speech service you choose.
+3. **Understand:** the text is matched to a page, button, field or key, by spelling and then by sound.
+4. **Act:** the page opens, the button is clicked or the field is filled in.
+
+## Quick start
+
+Needs Node 22.18 or later, and Chrome or Edge.
+
+```
+git clone https://github.com/basit-s-crest/WebDive.git
+cd WebDive
+npm install
+npm run site html-shop
+```
+
+Open the address it prints, click the mic and speak, or type in the box. The terminal shows each phase as it happens.
+
+`npm run site` lists every test website. Those built with a framework need `npm install --prefix artifacts/<name>` first.
+
+## Add it to a site
+
+1. Build WebDive, from this repository's folder:
+
+   ```
+   npm install
+   npm run build
+   ```
+
+2. Map the site, from the same folder:
+
+   | Your site | Command |
+   |---|---|
+   | You have the source code | `npx webdive scan --src <project folder> --file <public folder>/webdive.manifest.json` |
+   | WordPress, Django, or no source | `npx webdive scan --url http://localhost:3000 --file <public folder>/webdive.manifest.json` |
+   | A folder of built HTML | `npx webdive scan --dir <folder> --file <folder>/webdive.manifest.json` |
+
+   Use both `--src` and `--url` for the best names. Add `--render` if the site renders with JavaScript.
+
+3. Copy `packages/core/dist/webdive.js` to the site's public folder.
+4. Add this to every page:
+
+   ```html
+   <script src="/webdive.js" data-manifest="/webdive.manifest.json" defer></script>
+   ```
+
+The site must use HTTPS, or `localhost`. Reading source code creates a `.codegraph` folder in that project, which speeds up the next scan.
+
+**The site map is public.** Leave private pages out with `--exclude "/admin/**"`.
+
+### Commands
+
+| Command | What it does |
+|---|---|
+| `webdive scan` | Creates or updates the site map, and keeps your manual changes |
+| `webdive check` | Exits with 1 when the site map is out of date. Takes the same options as `scan` |
+| `webdive inspect` | Prints the site map |
+
+`npx webdive --help` lists every option.
+
+## What people can say
+
+| To | Say |
+|---|---|
+| Open a page | "open pricing", "show product 42" |
+| Click | "click monthly", "add the lantern to my cart" |
+| Move around | "scroll down", "go back", "go to the top" |
+| Search | "search for red shoes" |
+| Type | "type John in the name field", or "type hello" for the field in use |
+| Replace or clear | "set city to Pune", "clear the city field" |
+| Fix a mistake | "undo that" |
+| Choose | "choose India as the country", "select family" |
+| Tick | "tick I agree", "turn off dark mode" |
+| Use keys | "next field", "press enter", "press escape", "press down" |
+| Send a form | "submit the form" |
+
+Emails, phone numbers, dates and times are turned into the form a field needs: "john at gmail dot com", "5th of March 2027".
+
+**Passwords, card and bank numbers, PINs and one-time codes** are never filled in by voice. The visitor is asked to do it by hand.
+
+Say "the second one" to pick from choices, or spell a name: "open p r y o r".
+
+## Speech to text
+
+The browser listens by default. For better accuracy, or the same result in every browser, use Deepgram, Soniox, AssemblyAI, ElevenLabs, Speechmatics, OpenAI, Groq, Sarvam, Azure, Google, your own Whisper server or your own function. The key stays on your server.
+
+Setup, and how misheard words are fixed: [docs/SPEECH.md](docs/SPEECH.md). The code for these services is written from their documentation and has not been tried with real keys yet.
+
+## Adjust it
+
+- **Names:** add `synonyms` in the site map and list `"synonyms"` under that entry's `locked`, so scans keep them. Entries with `"source": "manual"` are never removed.
+- **Buttons:** `data-voice="Add to cart"` sets the name, `data-voice-synonyms="buy this"` adds phrases, `data-voice-destructive` asks first.
+- **Fields:** `data-voice` and `data-voice-synonyms` name a field too.
+- **Off limits:** `data-voice-off` stops voice from clicking or filling in anything inside that element.
+- **Look:** set `--webdive-color`, `--webdive-side` and `--webdive-bottom` on `webdive-voice` in the site's CSS.
+- **Code:** `webdive.run("open pricing")` runs a command from a script. `webdive.log` holds the latest 50 commands and how each was understood.
+
+## Find out why something went wrong
+
+| Phase | What happens | Look at |
+|---|---|---|
+| 1. Context | Pages and names are gathered into the site map | `webdive scan --checkpoints <folder>` saves what each step found, and why a page was dropped |
+| 2. Listen | Speech becomes text | `heard` in the log: every version the browser offered |
+| 3. Understand | Text is matched to a page or button | `understood`: the options considered and their scores |
+| 4. Act | The page opens or the button is clicked | `did`: the result and message |
+
+To save the log while you develop, add `data-log="<your address>"` to the script tag. Each entry is sent there as JSON. Without it, the log never leaves the page. Entries contain what people said, including what they type into forms, so don't use it on a public site without telling visitors. Commands for a secret field are hidden, but only when the field was recognized.
+
+## Limits
+
+- Some browsers, including Chrome by default, send speech to their own server to turn it into text.
+- Pages found by a word, such as `/products/red-shoes`, open by voice only when a link to them is on the page.
+- Voice can't open the file picker, go full screen, drag and drop, open menus that only react to hovering, or use content embedded from another site.
+- Commands are in English. Page names can be in any language.
+
+## Development
+
+| Folder | What it holds |
+|---|---|
+| `packages/manifest` | The site map format |
+| `packages/scanner` | Finds pages and names |
+| `packages/cli` | The `webdive` command |
+| `packages/core` | What runs in the browser |
+| `packages/server` | Keeps the key when you use a speech service |
+| `artifacts` | Source of the test websites |
+| `test` | Tests, one folder per phase |
+| `docs` | [Plan](docs/PLAN.md) and [speech guide](docs/SPEECH.md) |
+
+The tests need the test websites' packages:
+
+```
+npm install --prefix artifacts/express-restaurant
+npm install --prefix artifacts/next-shop
+npm install --prefix artifacts/react-signup
+npm install --prefix artifacts/vue-clinic
+npm test
+```
+
+To run one phase, use `npm run test:context`, `test:listen`, `test:understand` or `test:act`. `npm run test:sites` takes every website through all four. Each website run saves what happened at each phase. See [test/README.md](test/README.md).
+
+**Test websites:** plain HTML, a plain JavaScript app, Next.js, Vue, React and Express run from start to finish. Laravel is only tested for reading its routes.
+
+## Status
+
+**Built:** scanning, voice navigation, clicking, form filling, keyboard commands, sound matching, speech services and the tests.
+
+**Not tested yet:** real voices, accents and noise, speech services with real keys, Safari, Firefox and phones, and large projects.
+
+**Next:** a setup command (`webdive init`), an MCP server so coding agents can do the setup, the final design, and publishing to npm. See [the plan](docs/PLAN.md).
+
+## License
+
+Not chosen yet.

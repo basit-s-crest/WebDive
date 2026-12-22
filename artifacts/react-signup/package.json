@@ -1,0 +1,1 @@
+{"name":"react-signup","private":true,"type":"module","scripts":{"dev":"vite --port 4105 --strictPort"},"dependencies":{"react":"^19.3.1","react-dom":"^19.3.1","react-router-dom":"^7.18.8"},"devDependencies":{"@vitejs/plugin-react":"^6.3.1","vite":"^8.4.5"}}

@@ -1,0 +1,13 @@
+{
+  "about": "Pages built on the server. Read from both its code and the running site",
+  "run": { "command": ["server.js"], "port": 4104 },
+  "public": "public",
+  "scan": { "src": ".", "url": true },
+  "expect": { "routes": ["/", "/book", "/dishes/:id", "/logout", "/menu"] },
+  "commands": [
+    { "from": "/", "say": "show me the food menu", "understand": "/menu", "then": { "path": "/menu" } },
+    { "from": "/menu", "say": "open lemon rice", "understand": "/dishes/2", "then": { "path": "/dishes/2", "text": "Lemon rice" } },
+    { "from": "/", "say": "reserve a table", "understand": "/book", "then": { "path": "/book" } },
+    { "from": "/menu", "say": "sign out", "understand": "/logout", "then": { "status": "confirm", "path": "/menu" } }
+  ]
+}
