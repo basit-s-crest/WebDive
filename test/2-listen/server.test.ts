@@ -8,9 +8,9 @@ afterEach(() => vi.restoreAllMocks());
 const SITE = "https://shop.example";
 const ask = (init: RequestInit = {}, origin: string | null = SITE) =>
   new Request(`${SITE}/voice`, { method: "POST", ...init, headers: { ...(origin && { origin }), host: "shop.example", ...(init.headers as object) } });
-function recording(lang = "en", hints = ["Pricing", "Red shoes"]) {
+function recording(lang = "en", hints = ["Pricing", "Red shoes"], type = "audio/wav") {
   const body = new FormData();
-  body.set("audio", new Blob([new Uint8Array(3200)], { type: "audio/wav" }), "speech.wav");
+  body.set("audio", new Blob([new Uint8Array(3200)], { type }), "speech.wav");
   body.set("lang", lang);
   body.set("hints", JSON.stringify(hints));
   return ask({ body });
@@ -52,10 +52,40 @@ it.each<[Provider, object, string, string[]]>([
 ])("%s: turns a recording into text", async (provider, reply, address, versions) => {
   const sent = service(reply);
   const handle = voiceHandler({ provider, key: "KEY", ...(provider !== "openai" && provider !== "groq" && { url }) });
-  expect(await (await handle(ask({ body: "{}" }))).json()).toEqual({ provider: "clip", hints: true });
+  expect(await (await handle(ask({ body: "{}" }))).json()).toEqual({ provider: "clip", hints: true, opus: provider === "groq" });
   expect(await (await handle(recording())).json()).toEqual({ versions });
   expect(sent).toHaveLength(1);
   expect(sent[0]!.url).toBe(address);
+});
+
+it("deepgram: uses recordings when the key can't make short-lived ones, and asks only once", async () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const handle = voiceHandler({ provider: "deepgram", key: "KEY", model: "flux-general-en" });
+  const sent = service({ err_msg: "Insufficient permissions." }, 403);
+  for (let i = 0; i < 2; i++) expect(await (await handle(ask({ body: "{}" }))).json()).toEqual({ provider: "clip", hints: true, opus: true });
+  expect(sent).toHaveLength(1);
+  expect(warn).toHaveBeenCalledOnce();
+  expect(warn.mock.calls.join()).not.toContain("KEY");
+  vi.restoreAllMocks();
+  const [clip] = [service({ results: { channels: [{ alternatives: [{ transcript: "Open pricing." }] }] } })];
+  expect(await (await handle(recording())).json()).toEqual({ versions: ["Open pricing."] });
+  const url = new URL(clip[0]!.url);
+  expect([url.pathname, url.searchParams.get("model"), url.searchParams.getAll("keyterm")]).toEqual(["/v1/listen", "nova-3", ["Pricing", "Red shoes"]]);
+});
+
+it("tells the service what kind of sound it gets, and trusts no other kind", async () => {
+  const handle = voiceHandler({ provider: "deepgram", key: "KEY" });
+  const sent = service({ results: { channels: [] } });
+  for (const type of ["audio/ogg", "audio/wav", "text/html"]) await handle(recording("en", [], type));
+  expect(sent.map((s) => s.headers.get("content-type"))).toEqual(["audio/ogg", "audio/wav", "audio/wav"]);
+  await voiceHandler({ provider: "groq", key: "KEY" })(recording("en", [], "audio/ogg"));
+  expect(sent.at(-1)!.body.get("file").name).toBe("speech.ogg");
+});
+
+it("opens the connection when someone starts talking, without sending the key", async () => {
+  const sent = service({});
+  expect(await (await voiceHandler({ provider: "groq", key: "KEY" })(ask({ body: '{"warm":true}' }))).json()).toEqual({ warm: true });
+  expect(sent.map((s) => [s.url, [...s.headers]])).toEqual([["https://api.groq.com", []]]);
 });
 
 it("covers every provider above", () => expect(PROVIDERS).toHaveLength(11));

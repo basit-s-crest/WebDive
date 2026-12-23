@@ -1,5 +1,5 @@
 // Finds and changes form fields the way a person would, so the site's own code notices.
-import { isVisible } from "./dom.js";
+import { all, around, isVisible, once, reachable, textOf } from "./dom.js";
 import { similarity, words } from "./match.js";
 
 export type Editable = HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | HTMLElement;
@@ -32,9 +32,8 @@ export function labelText(label: Element): string {
 }
 
 function toField(element: Editable): Field {
-  const byId = (ids: string | null) => clean(ids?.split(/\s+/).map((id) => document.getElementById(id)?.textContent).join(" "));
   const labels = "labels" in element ? [...((element as HTMLInputElement).labels ?? [])].map(labelText).filter(Boolean) : [];
-  const given = [clean(element.dataset["voice"]), byId(element.getAttribute("aria-labelledby")), clean(element.getAttribute("aria-label")), ...labels,
+  const given = [clean(element.dataset["voice"]), textOf(element, element.getAttribute("aria-labelledby")), clean(element.getAttribute("aria-label")), ...labels,
     clean(element.getAttribute("placeholder")), clean(element.title), spaced(element.getAttribute("name") ?? ""), spaced(element.id)].filter(Boolean);
   const group = clean(element.closest("fieldset, [role=group]")?.querySelector("legend")?.textContent);
   const synonyms = (element.dataset["voiceSynonyms"] ?? "").split(",").map(clean).filter(Boolean);
@@ -44,18 +43,16 @@ function toField(element: Editable): Field {
     element, label: given[0] ?? "this field",
     names: [...names, ...(group ? names.map((name) => `${group} ${name}`) : [])],
     blocked: (element as HTMLInputElement).type === "password" || /\bcc-|one-time-code|password/.test(autocomplete) || given.some((name) => SECRET.test(name)) ||
-      (given.some((name) => PIN.test(name)) && !given.some((name) => POSTAL.test(name))) || element.closest(OFF) !== null,
+      (given.some((name) => PIN.test(name)) && !given.some((name) => POSTAL.test(name))) || around(element, OFF) !== null,
   };
 }
 
 export const isField = (target: EventTarget | null): target is Editable => target instanceof HTMLElement && target.matches(FIELDS);
 export const fieldOf = (element: Editable): Field => toField(element);
 
-export function pageFields(own: Element | undefined): Field[] {
-  return [...document.querySelectorAll<Editable>(FIELDS)]
-    .filter((e) => !own?.contains(e) && isVisible(e) && !e.matches(":disabled, [aria-disabled=true]") && !(e as HTMLInputElement).readOnly)
-    .map(toField);
-}
+export const pageFields = (own: Element | undefined): Field[] => once("fields", () => all<Editable>(FIELDS)
+  .filter((e) => !own?.contains(e) && isVisible(e) && !e.matches(":disabled, [aria-disabled=true]") && !(e as HTMLInputElement).readOnly && reachable(e))
+  .map(toField));
 
 /** Items whose name fits, best first. Several come back only when they fit equally well. */
 export function named<T extends { names: string[] }>(items: T[], spoken: string, least = 0.75): { items: T[]; score: number } {

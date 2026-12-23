@@ -14,6 +14,8 @@ Run all with `npm test`, or one with `npm run test:context`, `test:listen`, `tes
 
 Speech is simulated in these tests: they hand the engine the words a browser would hear. Speech services are stand-ins that answer with the messages in their documentation. Use `npm run site <name>` to test with a real microphone, and see [docs/SPEECH.md](../docs/SPEECH.md) to try a real service.
 
+`npm run screens` takes pictures of the logo in each phase, into `docs/ui/`.
+
 ## Checkpoints
 
 Each run of the website tests writes a folder in `test/checkpoints/`. The newest 10 are kept. Start with `SUMMARY.md`, which shows the phase that failed, then open that phase:

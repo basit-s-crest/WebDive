@@ -47,8 +47,8 @@ const COMMANDS: [Command, RegExp][] = [
 const POLITE = /^(?:(?:ok|okay|hey|hi|please|now|just|and|so|um|uh|can you|could you|would you|will you|i want to|i would like to|i'd like to|i need to|let's|lets|let us) )+/;
 const GO = /^(?:go (?:over |back )?(?:to|on)|open(?: up)?|navigate to|take me (?:back )?to|bring me to|bring up|show(?: me)?|visit|view|see|jump to|head to|switch to|get me to|where is|where are|i want|find|read) /;
 const HOME = /^(?:go|take me|bring me|get me)(?: back)? home$/;
-const PRESS = /^(?:click(?: on)?|press(?: on)?|tap(?: on)?|select|choose|hit|push) /;
-const SEARCH = /^(?:search(?: for)?|look for|look up|find(?: me)?) (.+)$/;
+const PRESS = /^(?:click(?: on)?|press(?: on)?|tap(?: on)?|select|choose|hit|push|toggle) /;
+const SEARCH = /^(?:search(?: for)?|look for|look up|find(?: me)?) (?:an? )?(.+)$/;
 const FILLER = new Set(["the", "a", "an", "my", "your", "our", "this", "that", "to", "on", "of", "for", "page", "section", "screen", "tab", "button", "link", "number", "no", "us", "me"]);
 
 const SMALL = "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split(" ");
@@ -111,7 +111,7 @@ const known = new Map<string, string[]>();
 export const words = (text: string) => {
   let result = known.get(text);
   if (!result) {
-    if (known.size > 5_000) known.clear();
+    if (known.size > 50_000) known.clear(); // A page can have thousands of names.
     known.set(text, (result = split(text)));
   }
   return result;
@@ -122,25 +122,51 @@ const split = (text: string) => {
   return useful.length ? useful : all;
 };
 
-function editDistance(a: string, b: string): number {
-  let row = Array.from({ length: b.length + 1 }, (_, i) => i);
+const row = new Uint16Array(256);
+/** How many letters differ. Gives up above `most`, since the exact number no longer matters. */
+function editDistance(a: string, b: string, most: number): number {
+  if (b.length >= row.length) return Infinity;
+  for (let j = 0; j <= b.length; j++) row[j] = j;
   for (let i = 1; i <= a.length; i++) {
-    const next = [i];
-    for (let j = 1; j <= b.length; j++) next[j] = Math.min(row[j]! + 1, next[j - 1]! + 1, row[j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1));
-    row = next;
+    let corner = row[0]!;
+    let least = (row[0] = i);
+    for (let j = 1; j <= b.length; j++) {
+      const above = row[j]!;
+      const here = Math.min(above + 1, row[j - 1]! + 1, corner + (a.charCodeAt(i - 1) === b.charCodeAt(j - 1) ? 0 : 1));
+      row[j] = here;
+      corner = above;
+      if (here < least) least = here;
+    }
+    if (least > most) return Infinity;
   }
   return row[b.length]!;
 }
 
+/** The same few words are compared for every link on a page. */
+const compared = new Map<string, Map<string, number>>();
 function alike(a: string, b: string, least = 0.6): number {
   if (a === b) return 1;
   // Too different in length to score enough, whatever the letters.
   if (Math.min(a.length, b.length) < least * Math.max(a.length, b.length) && Math.abs(a.length - b.length) > 1) return 0;
+  let scores = compared.get(a);
+  if (!scores) {
+    if (compared.size > 200) compared.clear();
+    compared.set(a, (scores = new Map()));
+  }
+  let score = scores.get(b);
+  if (score === undefined) {
+    if (scores.size > 20_000) scores.clear();
+    scores.set(b, (score = compare(a, b)));
+  }
+  return score >= least ? score : 0;
+}
+
+function compare(a: string, b: string): number {
   if (/\d/.test(a + b)) return 0; // 41 is not nearly 42.
   if (a + "s" === b || b + "s" === a) return 0.97;
-  const letters = 1 - editDistance(a, b) / Math.max(a.length, b.length);
-  const score = Math.max(letters, letters >= 0.4 ? soundsLike(soundOf(a), soundOf(b)) : 0);
-  return score >= least ? score : 0;
+  const size = Math.max(a.length, b.length);
+  const letters = 1 - editDistance(a, b, size * 0.6) / size;
+  return Math.max(0, letters, letters >= 0.4 ? soundsLike(soundOf(a), soundOf(b)) : 0);
 }
 
 /** Same sound: enough to act on after "open", but not when someone may just be talking. */
@@ -152,7 +178,7 @@ function soundsLike(a: string, b: string): number {
   // Short codes fit too many words: "cat", "code" and "god" are nearly one sound.
   if (Math.min(a.length, b.length) < 3) return 0;
   if (a === b) return SAME_SOUND;
-  return 1 - editDistance(a, b) / Math.max(a.length, b.length) >= 0.7 ? NEAR_SOUND : 0;
+  return 1 - editDistance(a, b, Infinity) / Math.max(a.length, b.length) >= 0.7 ? NEAR_SOUND : 0;
 }
 
 /** 0 to 1: how well the spoken words and the name cover each other, in any order. */
@@ -227,6 +253,8 @@ function decide(text: string, candidates: Candidate[], numbered: NumberedPage[],
   for (const candidate of pool) {
     const names = candidate.names.map(words);
     let score = Math.max(0, ...names.map((name) => similarity(wanted, name)));
+    // "Click increase quantity" is enough for "Increase quantity of Earl Grey Tea", unless another name starts the same.
+    if (press && candidate.kind === "element" && wanted.length > 1 && names.some((name) => wanted.every((word, i) => name[i] === word))) score = Math.max(score, SURE);
     // "Open" suggests a page and "click" something on this page. This only settles ties.
     if (whole !== wanted && names.some((name) => similarity(whole, name) === 1)) score = 1 + CLEAR_LEAD;
     else if ((go && candidate.kind === "element") || (press && candidate.kind === "route")) score -= CLEAR_LEAD;

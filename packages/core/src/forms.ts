@@ -1,6 +1,6 @@
 // Carries out form and key commands on the page.
 import { isDestructiveLabel } from "@webdive/manifest/safety";
-import { flash, isVisible, nameOf } from "./dom.js";
+import { all, around, flash, isVisible, nameOf, press as pressMouse, reachable } from "./dom.js";
 import type { Result } from "./engine.js";
 import { fieldOf, isField, isMultiline, isOn, named, OFF, optionsOf, pageFields, read, TOGGLES, typeOf, write, type Editable, type Field, type Option, type Toggle } from "./fields.js";
 import { parseInput, toFieldValue, type Input, type Key } from "./input.js";
@@ -13,7 +13,7 @@ export interface FormStep {
   ask?: string;
 }
 
-const done = (message: string): Result => ({ status: "done", message });
+const done = (message: string, effect: Result["effect"] = "fill"): Result => ({ status: "done", message, effect });
 const none = (message: string): Result => ({ status: "none", message });
 
 export class Forms {
@@ -88,19 +88,23 @@ export class Forms {
     };
   }
 
-  #fill({ pairs, replace, whole, sure }: Extract<Input, { kind: "fill" }>): FormStep | undefined {
+  #fill({ pairs, loose, replace, whole, sure }: Extract<Input, { kind: "fill" }>): FormStep | undefined {
     const fields = pageFields(this.own);
+    const current = this.#currentField();
     let best: { fields: Field[]; value: string; score: number } | undefined;
-    for (const { value, field } of pairs) {
-      const { items, score } = named(fields, field);
-      if (items.length && score > (best?.score ?? 0)) best = { fields: items, value, score };
-    }
+    const search = (list: { value: string; field: string }[]) => {
+      for (const { value, field } of list) {
+        const { items, score } = named(fields, field);
+        if (items.length && score > (best?.score ?? 0)) best = { fields: items, value, score };
+      }
+    };
+    search(pairs);
+    if (!best && !current && loose) search(loose);
     if (best) {
       const { value } = best;
       const step = (field: Field) => this.#set(field, value, !replace && isMultiline(field.element));
       return best.fields.length > 1 ? this.#which(best.fields, step) : step(best.fields[0]!);
     }
-    const current = this.#currentField();
     if (whole && current && !/ (?:field|box|input)$/i.test(whole)) return this.#set(current, whole, true);
     if (!sure) return undefined;
     const name = pairs.at(-1)?.field;
@@ -115,7 +119,9 @@ export class Forms {
     // Only words can be added to. Adding to an email address or a date would break it.
     const before = read(element);
     const adding = add && before.trim() !== "" && ["text", "search", "textarea"].includes(type);
-    const value = spoken === "" ? "" : toFieldValue(type, spoken);
+    // Many sites use a plain text field for an email address.
+    const email = type === "text" && /\be-?mail\b/i.test(field.names.join(" ")) ? toFieldValue("email", spoken) : undefined;
+    const value = spoken === "" ? "" : email ?? toFieldValue(type, spoken);
     return {
       type: "fill", target: label,
       run: () => {
@@ -137,7 +143,7 @@ export class Forms {
       run: () => {
         flash(element);
         element.focus();
-        return none(`For your safety, fill in ${label} by hand`);
+        return { ...none(`For your safety, fill in ${label} by hand`), notice: true };
       },
     };
   }
@@ -181,8 +187,8 @@ export class Forms {
   }
 
   #check({ on, name }: Extract<Input, { kind: "check" }>): FormStep | undefined {
-    const toggles = [...document.querySelectorAll<HTMLElement>(TOGGLES)]
-      .filter((e) => !this.own?.contains(e) && !e.closest(OFF) && !e.matches(":disabled, [aria-disabled=true]") && usable(e))
+    const toggles = all<HTMLElement>(TOGGLES)
+      .filter((e) => !this.own?.contains(e) && !around(e, OFF) && !e.matches(":disabled, [aria-disabled=true]") && usable(e) && reachable(e))
       .map((element): Toggle => ({ element, label: nameOf(element), names: [nameOf(element)] })).filter((t) => t.label);
     const { items } = named(toggles, name);
     const step = ({ element, label }: Toggle): FormStep => ({
@@ -191,7 +197,7 @@ export class Forms {
         const short = label.length > 50 ? `${label.slice(0, 47)}…` : label;
         if (isOn(element) === on) return done(`${short} is already ${on ? "on" : "off"}`);
         flash(element);
-        element.click();
+        pressMouse(element);
         return done(`${on ? "Turned on" : "Turned off"}: ${short}`);
       },
     });
@@ -218,9 +224,9 @@ export class Forms {
 
   #submit(): FormStep | undefined {
     const inUse = this.current?.closest("form");
-    const forms = [...document.forms].filter((f) => !this.own?.contains(f) && isVisible(f) && f.getAttribute("role") !== "search" && !f.closest("[role=search]"));
+    const forms = all<HTMLFormElement>("form").filter((f) => !this.own?.contains(f) && isVisible(f) && reachable(f) && f.getAttribute("role") !== "search" && !f.closest("[role=search]"));
     const form = inUse ?? (forms.length === 1 ? forms[0] : undefined);
-    if (!form || form.closest(OFF)) return undefined;
+    if (!form || around(form, OFF)) return undefined;
     const button = [...form.elements].find((e): e is HTMLButtonElement => e.matches("button:not([type=button], [type=reset]), input[type=submit]"));
     if (button?.disabled) return { type: "none", run: () => none("The form is not ready to send yet") };
     const label = (button && nameOf(button)) || "Submit";
@@ -231,10 +237,10 @@ export class Forms {
         if (wrong) {
           flash(wrong);
           wrong.focus();
-          return none(`${fieldOf(wrong).label}: ${wrong.validationMessage}`);
+          return { ...none(`${fieldOf(wrong).label}: ${wrong.validationMessage}`), notice: true };
         }
         form.requestSubmit(button);
-        return done(label);
+        return done(label, "press");
       },
     };
   }
@@ -243,14 +249,14 @@ export class Forms {
     if (key === "Tab") return this.#move(1);
     const focused = document.activeElement instanceof HTMLElement && document.activeElement !== this.own ? document.activeElement : undefined;
     const target = this.current ?? focused ?? document.body;
-    if (target.closest(OFF)) return { type: "blocked", run: () => none("Voice is off for this part of the page") };
+    if (around(target, OFF)) return { type: "blocked", run: () => none("Voice is off for this part of the page") };
     const press = () => {
       const options = { key: key === "Space" ? " " : key, code: key, bubbles: true, cancelable: true, composed: true };
       const goAhead = target.dispatchEvent(new KeyboardEvent("keydown", options));
       target.dispatchEvent(new KeyboardEvent("keyup", options));
       return goAhead;
     };
-    const step = (after: () => Result | void): FormStep => ({ type: "key", target: key, run: () => (press() && after()) || done(`Pressed ${key.replace("Arrow", "").toLowerCase()}`) });
+    const step = (after: () => Result | void): FormStep => ({ type: "key", target: key, run: () => (press() && after()) || done(`Pressed ${key.replace("Arrow", "").toLowerCase()}`, "press") });
     // A scripted key press only informs the site's code, so do what the browser would have done.
     switch (key) {
       case "Enter": {

@@ -6,8 +6,8 @@ export type Key = "Enter" | "Escape" | "Tab" | "Space" | "Backspace" | "ArrowUp"
 interface Pair { value: string; field: string }
 
 export type Input =
-  /** `pairs` are all the ways to split the sentence. The page decides which one names a real field. */
-  | { kind: "fill"; pairs: Pair[]; replace: boolean; whole?: string; sure: boolean }
+  /** `loose` pairs are a last resort: "in" is often heard as "and". `pairs` are all the ways to split the sentence. The page decides which one names a real field. */
+  | { kind: "fill"; pairs: Pair[]; replace: boolean; loose?: Pair[]; whole?: string; sure: boolean }
   | { kind: "choose"; pairs: Pair[]; value: string }
   | { kind: "check"; on: boolean; name: string }
   | { kind: "clear"; field?: string }
@@ -25,7 +25,8 @@ const FIELD_WORD = / (?:field|box|input|text box|textbox|text field)$/i;
 
 export function parseInput(text: string): Input | undefined {
   // Keep capitals and punctuation, because they may be part of what the visitor wants to type.
-  const said = withoutPoliteness(text.trim().replace(/[.?!,]+$/, ""));
+  // A pause after the first word comes back as "Type. Hello".
+  const said = withoutPoliteness(text.trim().replace(/[.?!,]+$/, "")).replace(/^(type|write|enter|dictate|set|choose|select)[.,:;]\s+/i, "$1 ");
   const plain = normalize(said);
 
   if (/^undo(?: that| it| this)?$/.test(plain)) return { kind: "undo" };
@@ -57,7 +58,7 @@ export function parseInput(text: string): Input | undefined {
     const pairs = split(rest, "in|into|for|on|as|under").map(([value, field]) => ({ value, field }));
     return {
       kind: "fill", pairs: pairs.map(tidy), replace: false,
-      ...(!/^put$/i.test(verb) && { whole: rest }), sure: /^(type|write|dictate)$/i.test(verb) || FIELD_WORD.test(rest),
+      ...(!/^put$/i.test(verb) && { whole: rest, loose: split(rest, "and").map(([value, field]) => tidy({ value, field })) }), sure: /^(type|write|dictate)$/i.test(verb) || FIELD_WORD.test(rest),
     };
   }
   const choose = /^(?:choose|select|pick) (.+)$/i.exec(said)?.[1];

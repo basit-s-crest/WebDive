@@ -1,12 +1,15 @@
 // Listens with a speech service instead of the browser. The site's own server holds the key: see packages/server.
 // Live services get the sound as it is spoken. Others get one short recording per sentence.
 import type { Listener, ListenerFactory, SpeechOptions } from "./speech.js";
-import { STREAMS, type Heard, type Stream } from "./streams.js";
+import { STREAMS, type Heard, type Stream, type StreamSetup } from "./streams.js";
 
 const RATE = 16_000;
 /** Close the microphone when nobody has spoken for this long. */
 const IDLE_LIMIT = 60_000;
 const MOST_RETRIES = 3;
+/** Most answers take well under a second. */
+const PATIENCE = 1_500;
+const MOST_TRIES = 3;
 
 declare const sampleRate: number;
 declare const registerProcessor: ((name: string, processor: unknown) => void) | undefined;
@@ -38,51 +41,74 @@ if (typeof registerProcessor === "function") {
   });
 }
 
-/** Cuts the sound into sentences: from just before someone speaks until they pause. */
+// How much quiet ends a sentence, in steps of 50 ms.
+/** It may be finished: find out what was said so far. */
+const MAYBE_DONE = 5;
+/** Finished, when the words are a whole command. People pause for less than this between words. */
+const DONE_WHOLE = 8;
+/** Finished, when the words could be a whole command or the start of a longer one. */
+const DONE = 10;
+/** Finished, when the words sound like only the start of a command: "set the name to". Or are not known yet: waiting for them costs no time. */
+const DONE_PART = 26;
+
+/** Cuts the sound into sentences: from just before someone speaks until `end`. */
 export class Clipper {
   #before: Int16Array[] = [];
   #clip: Int16Array[] = [];
+  /** How loud the last 1.5 seconds were. Speech has gaps, so the quietest moment is the room. */
+  #levels: number[] = [];
   #noise = 0.005;
   #loud = 0;
   #quiet = 0;
 
-  get speaking(): boolean {
-    return this.#clip.length > 0;
-  }
+  get speaking(): boolean { return this.#clip.length > 0; }
+  /** Steps of quiet since the last word. */
+  get quiet(): number { return this.#quiet; }
+  /** 15 seconds: nobody gives such a long command. */
+  get full(): boolean { return this.#clip.length >= 300; }
 
-  /** Takes 50 ms of sound. Returns a sentence when one has ended. */
-  push(sound: Int16Array): Int16Array | undefined {
+  /** Takes 50 ms of sound. */
+  push(sound: Int16Array): void {
     let sum = 0;
     for (const s of sound) sum += (s / 32_768) ** 2;
     const level = Math.sqrt(sum / sound.length);
-    const speech = level > Math.max(0.01, this.#noise * 3);
-    if (!this.speaking) {
-      this.#noise = Math.min(0.05, this.#noise * 0.95 + level * 0.05); // Follow the noise in the room.
-      this.#before.push(sound);
-      if (this.#before.length > 8) this.#before.shift();
-      this.#loud = speech ? this.#loud + 1 : 0;
-      if (this.#loud < 2) return undefined;
-      this.#clip = this.#before;
-      this.#before = [];
-      this.#quiet = 0;
-      return undefined;
+    if (this.#levels.push(level) > 30) this.#levels.shift();
+    // A fan that starts is loud without gaps.
+    const steady = this.speaking && this.#levels.length === 30 ? Math.min(...this.#levels) : 0;
+    const speech = level > Math.max(0.01, this.#noise * 3, steady * 2);
+    if (this.speaking) {
+      this.#clip.push(sound);
+      if (speech) this.#loud++;
+      this.#quiet = speech ? 0 : this.#quiet + 1;
+      return;
     }
-    this.#clip.push(sound);
-    if (speech) this.#loud++;
-    this.#quiet = speech ? 0 : this.#quiet + 1;
-    if (this.#quiet < 12 && this.#clip.length < 300) return undefined; // 0.6 s of quiet, or 15 s in all.
-    const clip = this.#clip;
-    const enough = this.#loud >= 4; // Shorter is a knock or a click.
-    this.#clip = [];
-    this.#loud = 0;
-    if (!enough) return undefined;
-    const all = new Int16Array(clip.reduce((n, c) => n + c.length, 0));
+    this.#noise = Math.min(0.05, this.#noise * 0.95 + level * 0.05); // Follow the noise in the room.
+    this.#before.push(sound);
+    if (this.#before.length > 8) this.#before.shift();
+    this.#loud = speech ? this.#loud + 1 : 0;
+    if (this.#loud < 2) return;
+    this.#clip = this.#before;
+    this.#before = [];
+    this.#levels = [];
+    this.#quiet = 0;
+  }
+
+  /** The sentence so far. Undefined for a knock or a click. */
+  sound(): Int16Array | undefined {
+    if (this.#loud < 4) return undefined;
+    const all = new Int16Array(this.#clip.reduce((n, c) => n + c.length, 0));
     let at = 0;
-    for (const c of clip) {
+    for (const c of this.#clip) {
       all.set(c, at);
       at += c.length;
     }
     return all;
+  }
+
+  end(): void {
+    if (this.#levels.length === 30) this.#noise = Math.min(0.05, Math.max(this.#noise, Math.min(...this.#levels)));
+    this.#clip = [];
+    this.#loud = this.#quiet = 0;
   }
 }
 
@@ -104,8 +130,96 @@ export function toWav(sound: Int16Array): Blob {
   return new Blob([head, sound as Int16Array<ArrayBuffer>], { type: "audio/wav" });
 }
 
+/** Opus is about a tenth of the size, which matters on a weak connection. Undefined where the browser can't make it. */
+export async function toOpus(sound: Int16Array): Promise<Blob | undefined> {
+  if (typeof AudioEncoder === "undefined") return undefined;
+  try {
+    const config = { codec: "opus", sampleRate: RATE, numberOfChannels: 1, bitrate: 32_000 };
+    if (!(await AudioEncoder.isConfigSupported(config)).supported) return undefined;
+    const packets: Uint8Array[] = [];
+    let problem: unknown;
+    const encoder = new AudioEncoder({
+      output: (chunk) => {
+        const packet = new Uint8Array(chunk.byteLength);
+        chunk.copyTo(packet);
+        packets.push(packet);
+      },
+      error: (error) => { problem = error; },
+    });
+    encoder.configure(config);
+    const data = new AudioData({ format: "s16", sampleRate: RATE, numberOfFrames: sound.length, numberOfChannels: 1, timestamp: 0, data: sound as Int16Array<ArrayBuffer> });
+    encoder.encode(data);
+    data.close();
+    await encoder.flush();
+    encoder.close();
+    return problem || !packets.length ? undefined : toOgg(packets);
+  } catch {
+    return undefined;
+  }
+}
+
+/** Puts Opus packets of 20 ms in an Ogg file (RFC 3533 and 7845), the form speech services accept. */
+function toOgg(packets: Uint8Array[]): Blob {
+  const text = (value: string) => [...value].map((c) => c.charCodeAt(0));
+  const pages: Uint8Array<ArrayBuffer>[] = [];
+  const page = (kind: number, position: number, content: Uint8Array[]) => {
+    // A packet's length is written as 255s and a rest.
+    const sizes = content.flatMap((p) => [...Array<number>(Math.floor(p.length / 255)).fill(255), p.length % 255]);
+    const bytes = new Uint8Array(27 + sizes.length + content.reduce((n, p) => n + p.length, 0));
+    const view = new DataView(bytes.buffer);
+    bytes.set([...text("OggS"), 0, kind]);
+    view.setUint32(6, position, true);
+    view.setUint32(14, 1, true);
+    view.setUint32(18, pages.length, true);
+    bytes[26] = sizes.length;
+    bytes.set(sizes, 27);
+    let at = 27 + sizes.length;
+    for (const p of content) {
+      bytes.set(p, at);
+      at += p.length;
+    }
+    let sum = 0;
+    for (const byte of bytes) {
+      sum ^= byte << 24;
+      for (let i = 0; i < 8; i++) sum = (sum << 1) ^ (sum < 0 ? 0x04c11db7 : 0);
+    }
+    view.setUint32(22, sum >>> 0, true);
+    pages.push(bytes);
+  };
+  // Version 1, one channel, 312 samples to skip, 16 kHz.
+  page(2, 0, [new Uint8Array([...text("OpusHead"), 1, 1, 0x38, 1, 0x80, 0x3e, 0, 0, 0, 0, 0])]);
+  page(0, 0, [new Uint8Array([...text("OpusTags"), 7, 0, 0, 0, ...text("WebDive"), 0, 0, 0, 0])]);
+  for (let i = 0; i < packets.length; i += 50) {
+    const end = Math.min(i + 50, packets.length);
+    page(end === packets.length ? 4 : 0, end * 960, packets.slice(i, end)); // Positions always count at 48 kHz.
+  }
+  return new Blob(pages, { type: "audio/ogg" });
+}
+
+/** Connections stall or drop now and then. Ask again when that happens, and use whichever answer comes first. */
+function insist<T>(ask: () => Promise<T>): Promise<T> {
+  return new Promise((resolve, reject) => {
+    let tries = 0;
+    let failures = 0;
+    const go = () => {
+      if (tries === MOST_TRIES) return;
+      tries++;
+      ask().then((answer) => {
+        clearInterval(timer);
+        resolve(answer);
+      }, (error) => {
+        if (++failures < MOST_TRIES) return go();
+        clearInterval(timer);
+        reject(error);
+      });
+    };
+    const timer = setInterval(go, PATIENCE);
+    go();
+  });
+}
+
 /** What our server answers when asked how to listen. */
-interface Session { provider: string; token?: string; model?: string; hints?: boolean }
+interface Session { provider: string; token?: string; model?: string; hints?: boolean; /** The service takes compressed sound. */ opus?: boolean }
 
 class CloudSpeech implements Listener {
   /** Set while listening. A new one each time, so late answers from an earlier one are ignored. */
@@ -113,6 +227,8 @@ class CloudSpeech implements Listener {
   #lastHeard = 0;
   #retries = 0;
   #take: (sound: Int16Array) => void = () => {};
+  /** Done already, before the service was certain the sentence was finished. */
+  #acted = "";
 
   constructor(private readonly server: string, private readonly file: string, private readonly options: SpeechOptions) {}
 
@@ -168,10 +284,10 @@ class CloudSpeech implements Listener {
     this.#take = (sound) => { if (early.push(sound) > 200) early.shift(); };
     const session: Session = await this.#ask({ method: "POST", headers: { "content-type": "application/json" }, body: "{}", signal: run.signal });
     if (this.#run !== run) return;
-    const hints = session.hints === false ? [] : this.options.hints();
+    const hints = () => (session.hints === false ? [] : this.options.hints());
     const make = STREAMS[session.provider];
-    if (make && session.token) this.#stream(run, make({ token: session.token, model: session.model, lang: this.options.lang, hints }), early);
-    else this.#clips(run, hints, early);
+    if (make && session.token) this.#stream(run, make, session as Session & { token: string }, hints, early);
+    else this.#clips(run, hints, early, session.opus === true);
   }
 
   async #ask(request: RequestInit): Promise<any> {
@@ -180,18 +296,28 @@ class CloudSpeech implements Listener {
     return response.json();
   }
 
-  #heard(run: AbortController, { partial, final, error }: Heard): void {
+  #heard(run: AbortController, { partial, maybe, final, error }: Heard): void {
     if (this.#run !== run) return;
     if (error) console.warn("WebDive speech service:", error);
-    if (partial?.trim() || final?.trim()) {
-      this.#lastHeard = Date.now();
-      this.#retries = 0;
-    }
-    if (final?.trim()) this.options.onFinal([final.trim()]);
-    else if (partial?.trim()) this.options.onPartial(partial.trim());
+    const said = (final ?? maybe ?? partial ?? "").trim();
+    if (!said) return;
+    this.#lastHeard = Date.now();
+    this.#retries = 0;
+    if (final !== undefined) {
+      // What was done already is not done again. Only what they said after it is new.
+      const rest = this.#acted ? said.split(/\s+/).slice(this.#acted.split(/\s+/).length).join(" ") : said;
+      this.#acted = "";
+      if (rest) this.options.onFinal([rest]);
+    } else if (maybe !== undefined && !this.#acted && this.options.sense([said]) === "whole") {
+      this.#acted = said;
+      this.options.onFinal([said]);
+    } else if (!this.#acted) this.options.onPartial(said);
   }
 
-  #stream(run: AbortController, stream: Stream, early: Int16Array[]): void {
+  #stream(run: AbortController, make: (setup: StreamSetup) => Stream, { token, model }: Session & { token: string }, hints: () => string[], early: Int16Array[]): void {
+    let names = hints();
+    const stream = make({ token, model, lang: this.options.lang, hints: names });
+    this.#acted = "";
     const socket = new WebSocket(stream.url, stream.protocols ?? []);
     const send = (sound: Int16Array) => { if (socket.readyState === WebSocket.OPEN) socket.send(stream.audio?.(sound) ?? (sound as Int16Array<ArrayBuffer>)); };
     const go = () => {
@@ -215,7 +341,14 @@ class CloudSpeech implements Listener {
         return;
       }
       if (stream.waitFor && message.message === stream.waitFor) go();
-      this.#heard(run, stream.read(message));
+      const heard = stream.read(message);
+      this.#heard(run, heard);
+      // A command may have opened another page or a form, with other names on it.
+      if (stream.update && heard.final !== undefined) setTimeout(() => {
+        if (run.signal.aborted || socket.readyState !== WebSocket.OPEN) return;
+        const now = hints();
+        if (now.join() !== names.join()) socket.send(stream.update!((names = now)));
+      }, 1_000);
     };
     socket.onclose = ({ code }) => {
       run.signal.removeEventListener("abort", close);
@@ -229,28 +362,70 @@ class CloudSpeech implements Listener {
     };
   }
 
-  #clips(run: AbortController, hints: string[], early: Int16Array[]): void {
+  #clips(run: AbortController, hints: () => string[], early: Int16Array[], opus: boolean): void {
     const clipper = new Clipper();
     let last = Promise.resolve(); // One at a time, so commands stay in order.
-    this.#take = (sound) => {
-      const wasSpeaking = clipper.speaking;
-      const clip = clipper.push(sound);
-      if (!wasSpeaking && clipper.speaking) this.#heard(run, { partial: "…" });
-      if (!clip) return;
-      const body = new FormData();
-      body.set("audio", toWav(clip), "speech.wav");
-      body.set("lang", this.options.lang);
-      body.set("hints", JSON.stringify(hints));
-      const answer = this.#ask({ method: "POST", body, signal: run.signal });
-      answer.catch(() => {}); // Handled below, in order.
-      last = last.then(() => answer).then(({ versions }: { versions: string[] }) => {
+    /** The sentence so far, sent while it may still go on. */
+    let draft: { answer: Promise<{ versions: string[] }>; cancel: AbortController; ends: number } | undefined;
+    let used = 0;
+    // Idle connections close, and opening one takes a while. Do that before the sentence is ready.
+    const warm = () => void this.#ask({ method: "POST", headers: { "content-type": "application/json" }, body: '{"warm":true}', signal: run.signal }).catch(() => {});
+    warm();
+    const send = (clip: Int16Array) => {
+      const names = JSON.stringify(hints()); // Of the page as it is now.
+      const body = (opus ? toOpus(clip) : Promise.resolve(undefined)).then((small) => {
+        const form = new FormData();
+        form.set("audio", small ?? toWav(clip), small ? "speech.ogg" : "speech.wav");
+        form.set("lang", this.options.lang);
+        form.set("hints", names);
+        return form;
+      });
+      const cancel = new AbortController();
+      run.signal.addEventListener("abort", () => cancel.abort(), { signal: cancel.signal });
+      const answer = body.then((form) => insist(() => this.#ask({ method: "POST", body: form, signal: cancel.signal })));
+      const sent = { answer, cancel, ends: DONE_PART };
+      answer.then(({ versions }) => {
+        if (draft !== sent || this.#run !== run) return;
+        const sense = versions.length ? this.options.sense(versions) : "unsure";
+        sent.ends = sense === "whole" ? DONE_WHOLE : sense === "part" ? DONE_PART : DONE;
+        if (clipper.quiet >= sent.ends) finish();
+      }).catch(() => {}); // Handled in `finish`, in order.
+      used = Date.now();
+      return sent;
+    };
+    const finish = () => {
+      clipper.end();
+      if (!draft) return;
+      const { answer } = draft;
+      draft = undefined;
+      last = last.then(() => answer).then(({ versions }) => {
         if (this.#run === run && versions.length) {
           this.#retries = 0;
           this.options.onFinal(versions);
         }
       }).catch(() => {
-        if (this.#run === run && ++this.#retries >= MOST_RETRIES) this.stop("The speech service can't be reached");
+        if (this.#run !== run) return;
+        if (++this.#retries >= MOST_RETRIES) this.stop("The speech service can't be reached");
+        else this.options.onLost();
       });
+    };
+    this.#take = (sound) => {
+      const wasSpeaking = clipper.speaking;
+      clipper.push(sound);
+      if (!clipper.speaking) return;
+      if (!wasSpeaking) {
+        this.#heard(run, { partial: "…" });
+        if (Date.now() - used > 3_000) warm();
+      }
+      if (clipper.quiet === 0 && draft) {
+        draft.cancel.abort(); // They went on talking, so what was sent is not the whole sentence.
+        draft = undefined;
+      }
+      if (clipper.quiet === MAYBE_DONE || clipper.full) {
+        const clip = clipper.sound();
+        if (clip) draft ??= send(clip);
+      }
+      if (clipper.full || clipper.quiet >= (draft?.ends ?? DONE)) finish();
     };
     for (const sound of early) this.#take(sound);
   }

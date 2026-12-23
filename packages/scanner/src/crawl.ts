@@ -76,20 +76,25 @@ export async function crawl(options: CrawlOptions): Promise<CollectedPages> {
   const pages = new Map<string, Page>();
   const failed: string[] = [];
   const visits: Visit[] = [];
+  // Pages load side by side but are handled in order, so the same site always gives the same result.
+  const loads: Promise<LoadedPage | Error>[] = [];
+  let loading = 0;
+  const loadMore = () => {
+    while (loading < options.concurrency && loads.length < Math.min(queue.length, options.maxPages)) {
+      loading++;
+      loads.push(options.loader.load(new URL(queue[loads.length]!, start).href).catch((error: Error) => error).finally(() => {
+        loading--;
+        loadMore();
+      }));
+    }
+  };
   let next = 0;
-  while (next < queue.length && next < options.maxPages) {
-    // Whole batches, handled in order, so the same site always gives the same result.
-    const batch = queue.slice(next, Math.min(next + options.concurrency, options.maxPages));
-    next += batch.length;
-    const results = await Promise.all(batch.map(async (path) => {
-      try {
-        return await options.loader.load(new URL(path, start).href);
-      } catch (error) {
-        return error as Error;
-      }
-    }));
-    results.forEach((result, index) => {
-      const path = batch[index]!;
+  for (; next < Math.min(queue.length, options.maxPages); next++) {
+    loadMore();
+    const path = queue[next]!;
+    const result = await loads[next]!;
+    delete loads[next]; // Large sites would fill the memory.
+    const handle = () => {
       const note = (outcome: string) => void visits.push({ path, outcome });
       const fail = (reason: string) => {
         failed.push(`${path} (${reason})`);
@@ -101,12 +106,15 @@ export async function crawl(options: CrawlOptions): Promise<CollectedPages> {
       if (new URL(result.url).origin !== start.origin) return note("skipped: redirects to another site");
       if (!result.html) return note("skipped: not an HTML page");
       const page = analyzePage(result.html, result.url);
+      // Apps that render in the browser answer 200 even for pages that don't exist.
+      if (options.loader !== fetchLoader && /^(error )?404\b|^(page )?not found\b/i.test(page.heading)) return note("skipped: shows a not found message");
       if (pages.has(page.path)) return note(`skipped: same page as ${page.path}`);
       note(page.path === path ? "read" : `read: redirects to ${page.path}`);
       pages.set(page.path, page);
       queued.add(page.path);
       for (const link of page.links) enqueue(link.path);
-    });
+    };
+    handle();
   }
 
   if (pages.size === 0) {

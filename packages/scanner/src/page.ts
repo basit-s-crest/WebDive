@@ -50,6 +50,8 @@ export function analyzePage(html: string, pageUrl: string): Page {
   const text = (el: Parameters<typeof $>[0]) => {
     const copy = $(el).clone();
     copy.find("script, style, svg title").remove();
+    // Neighbors such as a label and its badge are drawn apart: "Chats 3", not "Chats3".
+    copy.find("*").each((_, node) => { if (node.nextSibling?.type === "tag") $(node).after(" "); });
     return clean(copy.text());
   };
   const nameOf = (el: Parameters<typeof $>[0]) => {
@@ -100,7 +102,10 @@ export function analyzePage(html: string, pageUrl: string): Page {
     if (isUnsafePath(path)) {
       if (!hidden(el)) add(el, "link", nameOf(el), true);
     } else {
-      links.push({ path, text: nameOf(el) });
+      // "#deals" and "/#deals" lead to a part of a page, and "#" and "" nowhere yet, so their text is not the page's name.
+      const href = $(el).attr("href")!.trim();
+      const inside = !href || (href.includes("#") && (path === "/" || path === normalizePath(url.pathname)));
+      links.push({ path, text: inside ? "" : nameOf(el) });
     }
   });
 

@@ -36,11 +36,11 @@ if (provider) {
   const port = site.run!.port;
   createServer(nodeHandler({ provider: provider as Provider, key, model, url: service, origins: [`http://localhost:${port}`] })).listen(4198, "localhost");
   const copy = await serveCopy(site.name, `http://localhost:4199/${site.name}`, "http://localhost:4198/voice", port);
-  console.log(`listening   with ${provider}\n\nOpen ${copy.url} and click the mic. Press Ctrl+C to stop.\nSaving to test/checkpoints/live/${site.name}.jsonl`);
+  console.log(`listening   with ${provider}\n\nOpen ${copy.url} and click the logo at the top. Press Ctrl+C to stop.\nSaving to test/checkpoints/live/${site.name}.jsonl`);
   for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => { copy.stop(); process.exit(0); });
   await new Promise(() => {});
 }
 const { url, manifest, warnings, stop } = await prepareSite(site, (name, data) => save(join(folder, `${site.name}-context`, `${name}.json`), data));
 for (const warning of warnings) console.log(`Warning: ${warning}`);
-console.log(`context     ${manifest.routes.length} pages, ${manifest.actions.length} actions\n\nOpen ${url} and click the mic. Press Ctrl+C to stop.\nSaving to test/checkpoints/live/${site.name}.jsonl`);
+console.log(`context     ${manifest.routes.length} pages, ${manifest.actions.length} actions\n\nOpen ${url} and click the logo at the top. Press Ctrl+C to stop.\nSaving to test/checkpoints/live/${site.name}.jsonl`);
 for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => { stop(); process.exit(0); });

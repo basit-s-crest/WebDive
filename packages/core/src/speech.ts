@@ -14,6 +14,8 @@ interface Recognition extends EventTarget {
   onend: (() => void) | null;
 }
 
+export type Sense = "whole" | "part" | "unsure";
+
 export interface SpeechOptions {
   lang: string;
   /** Names on this site that a speech service should expect. */
@@ -21,6 +23,10 @@ export interface SpeechOptions {
   onPartial(text: string): void;
   /** What was said, most likely version first. */
   onFinal(versions: string[]): void;
+  /** Whether this is a finished command, so there is no need to wait, or clearly only the start of one. */
+  sense(versions: string[]): Sense;
+  /** A sentence was said, but no text came back. */
+  onLost(): void;
   /** Listening ended, with a message when something went wrong. */
   onStop(problem?: string): void;
 }

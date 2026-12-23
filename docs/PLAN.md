@@ -76,14 +76,14 @@ Done: manifest format, crawl, sitemap, built HTML folder, `--render`, merging th
 - [x] Leave out private pages: `--exclude "/admin/**"`. The manifest is public once it ships, so it must not reveal internal addresses.
 - [x] Keep CodeGraph optional: it is a 264 MB developer tool. Sites without source use the crawl.
 
-- [ ] Django: CodeGraph does not join `include()` addresses, so those are skipped with a warning. Use `--url` for now.
+- [x] Django: join addresses spread over files with `include()`. What installed packages add, such as Wagtail's pages, still needs `--url`
 - [ ] Try it on a real, large project
 
 **Done when** one command on a Next.js app and a Laravel app lists every page, with no API endpoints and no excluded pages.
 
 ## Step 2: Understand and run commands (built)
 
-Package `core`: 15 KB compressed, plus 4 KB only when a speech service is used, with a placeholder mic UI. The final icon goes in `icon.ts` and the design in `style.ts`.
+Package `core`: 18 KB compressed, plus 6 KB only when a speech service is used. The logo is in `icon.ts` and its effects in `style.ts`.
 
 - [x] Speech to text, plus `run("open pricing")` for typing and tests
 - [x] Match in order: fixed commands (back, scroll, stop), then page names, then parameters ("product 42"), then buttons on the current page
@@ -93,11 +93,14 @@ Package `core`: 15 KB compressed, plus 4 KB only when a speech service is used, 
 - [x] When unsure, offer the closest choices instead of guessing
 - [x] Keep listening after a full page load, where the browser allows it
 - [x] Match by sound, understand spelled names, pick a choice by voice
+- [x] Work inside web components, and never press what a pop-up covers
+- [x] End a sentence by its meaning, not only by silence
 - [x] Speech services, with the key kept on the site's server
-- [ ] Try each speech service with a real key
+- [x] Deepgram with a real key, sending recordings
+- [ ] Deepgram live, and the other speech services, with a real key
 - [ ] Test with real voices, accents and background noise
 
-**Done when**, on the demo sites, at least 90% of 200 test phrases do the right thing, matching takes under 50 ms, and the script is under 15 KB compressed.
+**Done when**, on the demo sites, at least 90% of 200 test phrases do the right thing, matching takes under 50 ms, and the script is under 18 KB compressed. It was 15 KB before the logo and its effects.
 
 ## Step 3: Easy to add
 
@@ -108,9 +111,9 @@ Package `core`: 15 KB compressed, plus 4 KB only when a speech service is used, 
 
 **Done when** a new Next.js app and a plain HTML site each go from nothing to working voice in under 5 minutes.
 
-## Step 4: UI (placeholder built, final design to come)
+## Step 4: UI (built)
 
-Mic button, live transcript, highlight, confirmation box, help list. The engine reports everything the UI needs, so this can change freely.
+Only the logo, at the top in the middle, with an effect for each phase. No transcript. A bubble opens when the visitor has to answer. `npm run screens` takes new pictures into `docs/ui/`.
 
 ## Later, only if needed
 

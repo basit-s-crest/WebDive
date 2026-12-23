@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { buildManifest } from "../../packages/scanner/src/build.js";
 import { scan } from "../../packages/scanner/src/index.js";
 import type { Page } from "../../packages/scanner/src/page.js";
-import { linksInCode, pageRoutes, parsePath } from "../../packages/scanner/src/source.js";
+import { joinUrls, linksInCode, pageRoutes, parsePath } from "../../packages/scanner/src/source.js";
 
 const paths = (...names: string[]) => pageRoutes(names.map((name) => ({ name, filePath: "f" }))).pages.map((p) => p.path);
 
@@ -29,6 +29,18 @@ describe("routes from code", () => {
     expect(pages).toEqual([]);
     expect(warnings[0]).toMatch(/2 route.*--url/);
   });
+});
+
+it("joins Django addresses that are spread over files, in old and new style", () => {
+  const files = new Map([
+    ["site/urls.py", `urlpatterns = [path("admin/", admin.site.urls), path("shop/", include("shop.urls")), path("eu/", include(("shop.urls", "eu"))),
+      # path("old/", include("shop.urls")),
+      path("cms/", include(wagtail_urls)), path("", home)]`],
+    ["shop/urls.py", `urlpatterns = [path("", index), path("<int:pk>/", item), re_path(r"^by/(?P<year>[0-9]{4})/$", year)]`],
+  ]);
+  const node = (filePath: string) => (name: string) => ({ name, filePath });
+  const joined = joinUrls(files, [...["admin/", "shop/", "eu/", "cms/", ""].map(node("site/urls.py")), ...["", "<int:pk>/", "^by/(?P<year>[0-9]{4})/$"].map(node("shop/urls.py")), { name: "/flask", filePath: "app.py" }]);
+  expect(joined.map((r) => r.name)).toEqual(["/", "/shop/", "/eu/", "/shop/<int:pk>/", "/eu/<int:pk>/", "/shop/by/<int:year>/", "/eu/by/<int:year>/", "/flask"]);
 });
 
 it("finds link names in templates and menus", () => {
@@ -83,6 +95,19 @@ describe("scanning a project", () => {
     await rm(join(src, "app/pricing"), { recursive: true });
     const after = await scan({ src, exclude: ["/admin/**"], current: manifest });
     expect(after.manifest.routes.map((r) => r.path).sort()).toEqual(["/", "/careers", "/products/:slug"]);
+  });
+
+  it("reads a Django app", async () => {
+    const src = await project({
+      "manage.py": "import django", "requirements.txt": "django",
+      "site1/urls.py": 'from django.urls import include, path\nfrom . import views\nurlpatterns = [\n    path("about/", views.about),\n    path("shop/", include("shop.urls")),\n]\n',
+      "site1/views.py": "def about(request):\n    return None\n",
+      "shop/urls.py": 'from django.urls import path\nfrom . import views\nurlpatterns = [\n    path("offers/", views.offers),\n    path("<int:pk>/", views.item),\n]\n',
+      "shop/views.py": "def offers(request):\n    return None\ndef item(request, pk):\n    return None\n",
+      "templates/nav.html": '<a href="/about/">Our story</a>',
+    });
+    const { manifest } = await scan({ src });
+    expect(manifest.routes.map((r) => [r.path, r.title]).sort()).toEqual([["/about", "Our story"], ["/shop/:pk", "Shop"], ["/shop/offers", "Offers"]]);
   });
 
   it("reads a Laravel app", async () => {

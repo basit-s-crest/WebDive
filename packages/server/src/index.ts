@@ -1,10 +1,10 @@
 // The one address a website adds to use a speech service. It keeps the key on the server.
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { CLIPS, LIVE, type Clip } from "./providers.js";
+import { CLIPS, HOSTS, LIVE, OPUS, Refused, type Clip } from "./providers.js";
 
 export type { Clip } from "./providers.js";
 export type Provider = "deepgram" | "assemblyai" | "elevenlabs" | "soniox" | "speechmatics" | "openai" | "groq" | "sarvam" | "azure" | "google" | "compatible";
-export const PROVIDERS = [...Object.keys(LIVE), ...Object.keys(CLIPS)] as Provider[];
+export const PROVIDERS = [...new Set([...Object.keys(LIVE), ...Object.keys(CLIPS)])] as Provider[];
 
 export interface VoiceOptions {
   /** A service we know, or your own function that turns a recording into text. */
@@ -31,6 +31,8 @@ export function voiceHandler(options: VoiceOptions): (request: Request) => Promi
   if (typeof provider === "string" && !PROVIDERS.includes(provider)) throw new Error(`Unknown speech provider "${provider}". Use one of: ${PROVIDERS.join(", ")}`);
   if (typeof provider === "string" && provider !== "compatible" && !options.key) throw new Error(`The speech provider "${provider}" needs a key`);
   const settings = async () => ({ key: (typeof options.key === "function" ? await options.key() : options.key) ?? "", model: options.model, url: options.url });
+  const opus = typeof provider === "string" && OPUS.has(provider);
+  let live = true;
 
   return async (request) => {
     const origin = request.headers.get("origin");
@@ -47,9 +49,23 @@ export function voiceHandler(options: VoiceOptions): (request: Request) => Promi
 
     try {
       if (!request.headers.get("content-type")?.startsWith("multipart/form-data")) {
-        const grant = typeof provider === "string" ? LIVE[provider] : undefined;
-        if (!grant) return answer(200, { provider: "clip", hints });
-        return answer(200, { provider, token: await grant(await settings()), model: options.model, hints });
+        const { warm } = await request.json().catch(() => ({})) ?? {};
+        if (warm) {
+          // Someone started talking. Open the connection now, so the recording does not have to wait for it.
+          const host = typeof provider === "string" ? HOSTS[provider] ?? options.url : undefined;
+          if (host) await fetch(new URL(host).origin, { method: "HEAD", signal: AbortSignal.timeout(5_000) }).catch(() => {});
+          return answer(200, { warm: true });
+        }
+        const grant = live && typeof provider === "string" ? LIVE[provider] : undefined;
+        if (!grant) return answer(200, { provider: "clip", hints, opus });
+        try {
+          return answer(200, { provider, token: await grant(await settings()), model: options.model, hints });
+        } catch (error) {
+          if (!(error instanceof Refused && error.status === 403 && CLIPS[provider as string])) throw error;
+          live = false;
+          console.warn(`WebDive speech: this ${provider} key can't make the short-lived keys that live listening needs, so each sentence is sent as a recording. ${error.message}`);
+          return answer(200, { provider: "clip", hints, opus });
+        }
       }
       const clip = await readClip(request);
       if (!clip) return answer(400, { error: "Send a recording" });
@@ -77,7 +93,7 @@ async function readClip(request: Request): Promise<Clip | undefined> {
     hints = [];
   }
   return {
-    audio, lang: /^[a-z]{2,3}(-[a-z0-9]{2,8})*$/i.test(lang) ? lang : "en",
+    audio: new Blob([audio], { type: audio.type.startsWith("audio/ogg") ? "audio/ogg" : "audio/wav" }), lang: /^[a-z]{2,3}(-[a-z0-9]{2,8})*$/i.test(lang) ? lang : "en",
     hints: Array.isArray(hints) ? hints.filter((h): h is string => typeof h === "string" && h.length <= 40).slice(0, 50) : [],
   };
 }

@@ -1,7 +1,7 @@
 // What each speech service needs from our server. Checked against their documentation in December 2026.
 
 export interface Clip {
-  /** One sentence: WAV, 16 kHz, 16-bit, one channel. */
+  /** One sentence, one channel: WAV at 16 kHz and 16-bit, or Opus in Ogg for the services in `OPUS`. */
   audio: Blob;
   lang: string;
   /** Names on the site that are likely to be said. */
@@ -19,15 +19,20 @@ export type Transcribe = (clip: Clip, settings: Settings) => Promise<string[]>;
 /** A short-lived key, so the browser can talk to a live service itself. */
 export type Grant = (settings: Settings) => Promise<string>;
 
+/** The service said no, with its HTTP status. */
+export class Refused extends Error {
+  constructor(message: string, readonly status: number) { super(message); }
+}
+
 async function call(url: string, init: RequestInit): Promise<any> {
-  const response = await fetch(url, { method: "POST", signal: AbortSignal.timeout(20_000), ...init });
-  if (!response.ok) throw new Error(`${new URL(url).host} answered ${response.status}: ${(await response.text()).slice(0, 300)}`);
+  const response = await fetch(url, { method: "POST", signal: AbortSignal.timeout(8_000), ...init });
+  if (!response.ok) throw new Refused(`${new URL(url).host} answered ${response.status}: ${(await response.text()).slice(0, 300)}`, response.status);
   return response.json();
 }
 const json = (body: object, headers: Record<string, string>): RequestInit => ({ body: JSON.stringify(body), headers: { "content-type": "application/json", ...headers } });
 const form = (clip: Clip, fields: Record<string, string | undefined>): FormData => {
   const data = new FormData();
-  data.set("file", clip.audio, "speech.wav");
+  data.set("file", clip.audio, clip.audio.type === "audio/ogg" ? "speech.ogg" : "speech.wav");
   for (const [name, value] of Object.entries(fields)) if (value) data.set(name, value);
   return data;
 };
@@ -57,10 +62,27 @@ const openaiStyle = (base: string | undefined, usual: string | undefined): Trans
   return [text];
 };
 
+/** Where recordings go, so the connection can be opened early. */
+export const HOSTS: Record<string, string> = {
+  deepgram: "https://api.deepgram.com", openai: "https://api.openai.com", groq: "https://api.groq.com", sarvam: "https://api.sarvam.ai", google: "https://speech.googleapis.com",
+};
+
+/** Services that take compressed sound, which is much faster to send on a weak connection. */
+export const OPUS = new Set(["deepgram", "groq"]);
+
 export const CLIPS: Record<string, Transcribe> = {
   openai: openaiStyle("https://api.openai.com/v1", "gpt-transcribe"),
   groq: openaiStyle("https://api.groq.com/openai/v1", "whisper-large-v3-turbo"),
   compatible: openaiStyle(undefined, "whisper-1"),
+
+  /** Used when the key may not make the short-lived keys that live listening needs. */
+  async deepgram(clip, { key, model = "nova-3" }) {
+    const url = new URL("https://api.deepgram.com/v1/listen");
+    const query = { model: model.startsWith("flux") ? "nova-3" : model, language: clip.lang, smart_format: "true" }; // Flux only listens live.
+    for (const [name, value] of [...Object.entries(query), ...clip.hints.map((h) => ["keyterm", h] as const)]) url.searchParams.append(name, value);
+    const { results } = await call(url.href, { headers: { authorization: `Token ${key}`, "content-type": clip.audio.type }, body: clip.audio });
+    return (results.channels[0]?.alternatives ?? []).map((a: { transcript: string }) => a.transcript);
+  },
 
   async sarvam(clip, { key, model = "saaras:v4" }) {
     const body = form(clip, { model, language_code: `${short(clip.lang)}-IN`, keyterms: clip.hints.length && model === "saaras:v4" ? JSON.stringify(clip.hints) : undefined });

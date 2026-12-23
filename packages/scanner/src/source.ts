@@ -72,7 +72,7 @@ export async function readSource(root: string): Promise<SourceInfo> {
     graph.close();
   }
 
-  const { pages, decisions, warnings } = pageRoutes(nodes);
+  const { pages, decisions, warnings } = pageRoutes(await joinDjango(root, nodes));
   const perFile = new Map<string, number>();
   for (const page of pages) perFile.set(page.filePath, (perFile.get(page.filePath) ?? 0) + 1);
   const routes = await Promise.all(pages.map(async ({ path, params, filePath }) => {
@@ -82,6 +82,56 @@ export async function readSource(root: string): Promise<SourceInfo> {
   }));
   return { routes, links: routes.length ? await readLinks(root) : [], decisions, warnings };
 }
+
+/**
+ * Django spreads an address over files: "shop/" in one urls.py includes another that has "<int:id>/".
+ * CodeGraph reports the parts, so put them together. What an installed package adds stays unknown.
+ */
+async function joinDjango(root: string, nodes: { name: string; filePath: string }[]) {
+  const isDjango = (path: string) => path.endsWith(".py");
+  const files = new Map<string, string>();
+  for (const { name, filePath } of nodes) {
+    if (isDjango(filePath) && !name.includes(" ") && !files.has(filePath)) files.set(filePath, await readFile(join(root, filePath), "utf8").catch(() => ""));
+  }
+  return joinUrls(files, nodes);
+}
+
+export function joinUrls(files: Map<string, string>, nodes: { name: string; filePath: string }[]) {
+  const includes = new Map<string, { prefix: string; to: string | undefined }[]>();
+  const included = new Set<string>();
+  const parts = new Set<string>(); // Lines that lead to more addresses and are not a page themselves.
+  for (const [file, text] of files) {
+    if (!/\burlpatterns\b/.test(text)) continue;
+    const code = text.replace(/^\s*#.*$/gm, "");
+    const found: { prefix: string; to: string | undefined }[] = [];
+    for (const [, prefix, target, module] of code.matchAll(/\b(?:re_path|path|url)\(\s*r?["']([^"']*)["']\s*,\s*(include\(\s*\(?\s*(?:["']([\w.]+)["'])?|[\w.]+\.urls\b)/g)) {
+      parts.add(`${file}\n${prefix}`);
+      if (!target!.startsWith("include")) continue;
+      const end = module && `${module.replaceAll(".", "/")}.py`;
+      const to = end ? [...files.keys()].find((f) => f.replaceAll("\\", "/") === end || f.replaceAll("\\", "/").endsWith(`/${end}`)) : undefined;
+      if (to) included.add(to);
+      found.push({ prefix: prefix!, to });
+    }
+    includes.set(file, found);
+  }
+  const bases = new Map<string, string[]>();
+  const visit = (file: string, base: string, above: string[]) => {
+    if (above.includes(file)) return;
+    bases.set(file, [...(bases.get(file) ?? []), base]);
+    for (const { prefix, to } of includes.get(file) ?? []) if (to) visit(to, base + plainPattern(prefix), [...above, file]);
+  };
+  for (const file of includes.keys()) if (!included.has(file)) visit(file, "/", []);
+  return nodes.flatMap((node) => {
+    const at = bases.get(node.filePath);
+    if (!at || node.name.startsWith("/")) return [node];
+    if (parts.has(`${node.filePath}\n${node.name}`)) return [];
+    return at.map((base) => ({ ...node, name: base + plainPattern(node.name) }));
+  });
+}
+
+/** Older Django addresses are regular expressions: "^items/(?P<id>\d+)/$" is "items/<int:id>/". */
+const plainPattern = (text: string) => text.replace(/^\^/, "").replace(/\$$/, "")
+  .replace(/\(\?P<(\w+)>([^()]*)\)/g, (_, name: string, rule: string) => (/^(?:\\d|\[0-9\])(?:\+|\{[\d,]+\})$/.test(rule) ? `<int:${name}>` : `<${name}>`));
 
 /** Keep the addresses a visitor can open, written in one style. */
 export function pageRoutes(nodes: { name: string; filePath: string }[]) {
@@ -172,8 +222,11 @@ async function readLinks(root: string): Promise<PageLink[]> {
   };
   await walk(root);
   const links: PageLink[] = [];
-  for (const file of files.sort()) {
-    if ((await stat(file)).size < 500_000) links.push(...linksInCode(await readFile(file, "utf8")));
+  files.sort();
+  // Some at a time: a large project has more files than may be open at once.
+  for (let i = 0; i < files.length; i += 64) {
+    const texts = await Promise.all(files.slice(i, i + 64).map(async (file) => ((await stat(file)).size < 500_000 ? readFile(file, "utf8") : "")));
+    for (const text of texts) links.push(...linksInCode(text));
   }
   return links;
 }
@@ -183,7 +236,7 @@ export function linksInCode(code: string): PageLink[] {
   const links: PageLink[] = [];
   const add = (path: string, text: string) => {
     const name = plain(text.replace(/<[^>]*>/g, " "));
-    if (isStatic(name)) links.push({ path: normalizePath(path.replace(/[?#].*$/, "")), text: name });
+    if (isStatic(name) && !path.startsWith("/#")) links.push({ path: normalizePath(path.replace(/[?#].*$/, "")), text: name });
   };
   for (const m of code.matchAll(/<([A-Za-z][\w.-]*)\b[^<>]*?\s(?:href|to|routerLink)=(?:["'](\/(?!\/)[^"'{}<>]*)["']|\{\s*["'`](\/(?!\/)[^"'`{}$]*)["'`]\s*\})[^<>]*>([\s\S]{1,300}?)<\/\1\s*>/g)) {
     add((m[2] ?? m[3])!, m[4]!);

@@ -5,6 +5,11 @@ import { defineConfig } from "vite";
 export default defineConfig(({ mode }) => ({
   root: fileURLToPath(new URL(".", import.meta.url)),
   logLevel: "warn",
+  plugins: [{
+    name: "small-styles", // Drops comments and spacing from the stylesheet, which is text to the bundler.
+    enforce: "pre",
+    transform: (code, id) => (/[\\/]style\.ts$/.test(id) ? code.replace(/\/\*[^]*?\*\//g, "").replace(/\s*\n\s*/g, "") : undefined),
+  }],
   build: {
     emptyOutDir: false, // tsc writes to dist too.
     target: "es2022",

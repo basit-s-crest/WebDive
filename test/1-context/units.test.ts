@@ -14,10 +14,25 @@ describe("reading a page", () => {
     expect(page.links).toEqual([{ path: "/a", text: "A" }, { path: "/dir/b", text: "B" }, { path: "/v1.2", text: "V" }]);
   });
 
+  it("never names a page after a link to a part of it, or a heading every page has", () => {
+    const pages = ["/", "/shop"].map((path) => analyzePage(`<head><title>T</title></head><h1>My site</h1><a href="#">Instagram</a><a href="">Our story</a><a href="/#deals">Deals</a><a href="/shop">Shop</a>`, `http://x.test${path}`));
+    expect(buildManifest(pages, "crawl").routes.map((r) => [r.path, r.title, r.synonyms])).toEqual([["/", "Home", []], ["/shop", "Shop", []]]);
+  });
+
   it("names actions the way a screen reader would", () => {
     const { actions } = analyze(`<button aria-label="Close menu">x</button><span id="n">Named</span><button aria-labelledby="n">y</button>
       <button><svg><title>no</title></svg><img alt="Cart"></button><input type="submit" value="Go now"><button hidden>Hidden</button><button></button>`);
     expect(actions.map((a) => a.label)).toEqual(["Close menu", "Named", "Cart", "Go now"]);
+  });
+
+  it("keeps a label apart from its badge", () => {
+    expect(analyze(`<a href="/chats"><span>Chats</span><span>3</span></a>`).links).toEqual([{ path: "/chats", text: "Chats 3" }]);
+  });
+
+  it("names pages by their links when every page has the site's title", () => {
+    const links = `<a href="/chats"><span>Chats</span><span>3</span></a><a href="/help">Help Center</a>`;
+    const pages = ["/", "/chats", "/help"].map((path) => analyzePage(`<head><title>My Admin</title></head><h1>Inbox</h1>${links}`, `http://x.test${path}`));
+    expect(buildManifest(pages, "crawl").routes.map((r) => [r.path, r.title])).toEqual([["/", "Home"], ["/chats", "Chats"], ["/help", "Help Center"]]);
   });
 
   it("uses only selectors that are stable and match one element", () => {

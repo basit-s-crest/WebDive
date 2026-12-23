@@ -15,6 +15,11 @@ describe("form commands", () => {
     expect(parseInput("change city to New Delhi")).toMatchObject({ kind: "fill", replace: true, pairs: [{ value: "New Delhi", field: "city" }] });
   });
 
+  it("copes with a pause after the verb, and with \"in\" heard as \"and\"", () => {
+    expect(parseInput("Type. I would like bread in message.")).toMatchObject({ kind: "fill", pairs: [{ value: "I would like bread", field: "message" }] });
+    expect(parseInput("Type telegram and filter apps.")).toMatchObject({ kind: "fill", pairs: [], loose: [{ value: "telegram", field: "filter apps" }] });
+  });
+
   it.each(["open pricing", "click monthly", "go back", "add the lantern to my cart", "press the checkout button", "search for red shoes", "log out"])("leaves %s to the other rules", (said) => expect(parseInput(said)).toBeUndefined());
 });
 

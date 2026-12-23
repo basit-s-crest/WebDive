@@ -116,6 +116,14 @@ export function buildManifest(pages: Page[], source: Source, code: CodeInfo = { 
   const withoutSite = (title: string) =>
     title.split(/\s+[|–—·-]\s+/).filter((part, _, all) => all.length === 1 || part !== site).join(" - ");
 
+  // Many apps give every page the same title. It names the site, not the page.
+  const titleCounts = new Map<string, number>();
+  const headingCounts = new Map<string, number>();
+  for (const { title, heading } of pages) {
+    titleCounts.set(title, (titleCounts.get(title) ?? 0) + 1);
+    headingCounts.set(heading, (headingCounts.get(heading) ?? 0) + 1);
+  }
+
   const linkTexts = new Map<string, Map<string, number>>();
   for (const links of [...sorted.map((p) => p.links), code.links]) {
     for (const { path, text } of links) {
@@ -139,9 +147,18 @@ export function buildManifest(pages: Page[], source: Source, code: CodeInfo = { 
       // Titles of single items ("Red shoes") would mislabel the whole group.
       title = sentence(/:[^/]+$/.test(path) ? singular(words.at(-1) ?? "page") : words.at(-1)!);
     } else {
-      const links = [...(linkTexts.get(page.path) ?? [])].sort((a, b) => b[1] - a[1]).map(([text]) => text);
-      title = path === "/" ? "Home" : withoutSite(page.title) || page.heading || links[0] || sentence(words.at(-1)!);
-      names = [...links, page.heading.length <= 40 ? page.heading : "", path === "/" ? "" : sentence(words.at(-1)!)];
+      const slug = sentence(words.at(-1) ?? "");
+      // "Chats 3" on a link to /chats is its name and a count of new messages.
+      const texts = [...(linkTexts.get(page.path) ?? [])].sort((a, b) => b[1] - a[1]).map(([text]) => {
+        const plain = text.replace(/ \d+\+?$/, "");
+        return same(plain, slug) ? plain : text;
+      });
+      const links = [...new Set(texts)];
+      const own = (titleCounts.get(page.title) ?? 0) > 1 ? "" : withoutSite(page.title);
+      // Many themes put the site's name in the main heading of every page.
+      const heading = (headingCounts.get(page.heading) ?? 0) > 1 ? "" : page.heading;
+      title = path === "/" ? "Home" : own || (page.title && !own ? links[0] : "") || heading || links[0] || slug;
+      names = [...links, heading.length <= 40 ? heading : "", path === "/" ? "" : sentence(words.at(-1)!)];
     }
     const synonyms = names
       .filter((name, i) => name && !same(name, title) && names.findIndex((n) => same(n, name)) === i)

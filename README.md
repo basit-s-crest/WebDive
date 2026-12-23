@@ -5,12 +5,12 @@ Voice control for any website. Add one script, and visitors can say "open pricin
 - **Works with any stack.** It runs on the finished page, so the site can be built with any language or framework.
 - **Learns the site by itself.** A scan reads the routes from the source code, or crawls the running site.
 - **No AI model needed.** Commands are matched in the browser, with no cost per command.
-- **Small.** About 15 KB compressed.
+- **Small.** About 18 KB compressed.
 - **Careful.** It never fills in passwords or payment details, and asks before risky actions.
 
-> **Status: early development.** It is not on npm yet, so use it from this repository. The mic button is a placeholder design.
+> **Status: early development.** It is not on npm yet, so use it from this repository.
 
-**Contents:** [How it works](#how-it-works) · [Quick start](#quick-start) · [Add it to a site](#add-it-to-a-site) · [What people can say](#what-people-can-say) · [Speech to text](#speech-to-text) · [Adjust it](#adjust-it) · [Debugging](#find-out-why-something-went-wrong) · [Limits](#limits) · [Development](#development) · [Status](#status)
+**Contents:** [How it works](#how-it-works) · [Quick start](#quick-start) · [Add it to a site](#add-it-to-a-site) · [What visitors see](#what-visitors-see) · [What people can say](#what-people-can-say) · [Speech to text](#speech-to-text) · [Adjust it](#adjust-it) · [Debugging](#find-out-why-something-went-wrong) · [Limits](#limits) · [Development](#development) · [Status](#status)
 
 ## How it works
 
@@ -40,7 +40,7 @@ npm install
 npm run site html-shop
 ```
 
-Open the address it prints, click the mic and speak, or type in the box. The terminal shows each phase as it happens.
+Open the address it prints, click the logo at the top and speak. The terminal shows each phase as it happens.
 
 `npm run site` lists every test website. Those built with a framework need `npm install --prefix artifacts/<name>` first.
 
@@ -58,7 +58,7 @@ Open the address it prints, click the mic and speak, or type in the box. The ter
    | Your site | Command |
    |---|---|
    | You have the source code | `npx webdive scan --src <project folder> --file <public folder>/webdive.manifest.json` |
-   | WordPress, Django, or no source | `npx webdive scan --url http://localhost:3000 --file <public folder>/webdive.manifest.json` |
+   | WordPress, a CMS, or no source | `npx webdive scan --url http://localhost:3000 --file <public folder>/webdive.manifest.json` |
    | A folder of built HTML | `npx webdive scan --dir <folder> --file <folder>/webdive.manifest.json` |
 
    Use both `--src` and `--url` for the best names. Add `--render` if the site renders with JavaScript.
@@ -83,6 +83,22 @@ The site must use HTTPS, or `localhost`. Reading source code creates a `.codegra
 | `webdive inspect` | Prints the site map |
 
 `npx webdive --help` lists every option.
+
+## What visitors see
+
+A logo at the top of the page, in the middle. Click it to start or stop listening, or drag it somewhere else. It stays where it was put on that site.
+
+![The logo in each phase, on a light and a dark page](docs/ui/phases.png)
+
+| Phase | Effect |
+|---|---|
+| Listening | Blue, with waves going out. Faster while it hears words |
+| Going to a page | Grey-white, the pointer flies and a trail circles the logo, until the next page is there |
+| Filling in | Grey-white, with typing dots |
+| Clicking or scrolling | Grey-white, the pointer taps |
+| Not understood | Blue, shakes its head |
+
+What was said is never shown. A small bubble opens only when the visitor has to do something: confirm a risky action, pick from choices, fill in a password by hand, or type because voice is not available. Screen readers hear every result. Visitors who ask their device for less motion get the same colors without movement.
 
 ## What people can say
 
@@ -110,7 +126,7 @@ Say "the second one" to pick from choices, or spell a name: "open p r y o r".
 
 The browser listens by default. For better accuracy, or the same result in every browser, use Deepgram, Soniox, AssemblyAI, ElevenLabs, Speechmatics, OpenAI, Groq, Sarvam, Azure, Google, your own Whisper server or your own function. The key stays on your server.
 
-Setup, and how misheard words are fixed: [docs/SPEECH.md](docs/SPEECH.md). The code for these services is written from their documentation and has not been tried with real keys yet.
+Setup, and how misheard words are fixed: [docs/SPEECH.md](docs/SPEECH.md). Deepgram has been tried with a real key, sending recordings. The others are written from their documentation and have not been tried with real keys yet.
 
 ## Adjust it
 
@@ -118,7 +134,7 @@ Setup, and how misheard words are fixed: [docs/SPEECH.md](docs/SPEECH.md). The c
 - **Buttons:** `data-voice="Add to cart"` sets the name, `data-voice-synonyms="buy this"` adds phrases, `data-voice-destructive` asks first.
 - **Fields:** `data-voice` and `data-voice-synonyms` name a field too.
 - **Off limits:** `data-voice-off` stops voice from clicking or filling in anything inside that element.
-- **Look:** set `--webdive-color`, `--webdive-side` and `--webdive-bottom` on `webdive-voice` in the site's CSS.
+- **Place and size:** set `--webdive-top` (16px), `--webdive-left` (50%, the middle of the logo) and `--webdive-size` (52px) on `webdive-voice` in the site's CSS. `--webdive-color` changes the bubble's highlights.
 - **Code:** `webdive.run("open pricing")` runs a command from a script. `webdive.log` holds the latest 50 commands and how each was understood.
 
 ## Find out why something went wrong
@@ -168,11 +184,13 @@ To run one phase, use `npm run test:context`, `test:listen`, `test:understand` o
 
 ## Status
 
-**Built:** scanning, voice navigation, clicking, form filling, keyboard commands, sound matching, speech services and the tests.
+**Built:** scanning, voice navigation, clicking, form filling, keyboard commands, sound matching, speech services, the logo with its effects, and the tests.
 
-**Not tested yet:** real voices, accents and noise, speech services with real keys, Safari, Firefox and phones, and large projects.
+**Tried on real projects:** [shadcn-admin](https://github.com/satnaing/shadcn-admin) (React), [Wagtail's bakery demo](https://github.com/wagtail/bakerydemo) (Django) and a [WooCommerce demo shop](https://github.com/woocommerce/woo-demo-blueprints) (WordPress), on a developer's computer, with computer-made voices through Deepgram.
 
-**Next:** a setup command (`webdive init`), an MCP server so coding agents can do the setup, the final design, and publishing to npm. See [the plan](docs/PLAN.md).
+**Not tested yet:** real people, accents, live listening and other speech services with real keys, Safari, Firefox and phones, and large projects.
+
+**Next:** a setup command (`webdive init`), an MCP server so coding agents can do the setup, and publishing to npm. See [the plan](docs/PLAN.md).
 
 ## License
 

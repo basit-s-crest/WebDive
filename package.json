@@ -16,6 +16,7 @@
     "test:understand": "npm run build && vitest run test/3-understand",
     "test:act": "npm run build && vitest run test/4-act",
     "test:sites": "npm run build && vitest run test/sites.test.ts",
+    "screens": "npm run build && node test/support/screens.ts",
     "site": "npm run build && node --env-file-if-exists=.env test/support/run-site.ts"
   },
   "devDependencies": {

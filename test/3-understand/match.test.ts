@@ -56,7 +56,7 @@ const PHRASES: Record<string, string[]> = {
   "!bottom": ["scroll to the bottom", "go to the bottom of the page", "scroll to the end"],
   "!stop": ["stop", "stop listening"],
   "!help": ["help", "what can i say", "help me"],
-  "?red shoes": ["search for red shoes", "search red shoes", "look for red shoes"],
+  "?red shoes": ["search for red shoes", "search red shoes", "look for red shoes", "search for a red shoes"],
   "?warm winter coats": ["search for warm winter coats", "find me warm winter coats", "find warm winter coats"],
   // Talking in the room must do nothing.
   none: ["what time is dinner tonight", "i think it will rain tomorrow", "yes and then she called me", "the weather is nice", "did you see the match", "we should leave soon", "hello", "thank you very much",
@@ -102,4 +102,11 @@ it("stays fast with 1,000 pages", () => {
 
 describe("numbers", () => {
   it.each([["forty two", "42"], ["four five one two", "4512"], ["one hundred and five", "105"], ["two thousand twenty six", "2026"], ["nineteen", "19"], ["product seven now", "product 7 now"], ["twenty", "20"], ["one thousand", "1000"], ["rock and roll", "rock and roll"]])("%s", (text, want) => expect(digits(text)).toBe(want));
+});
+
+it("presses a button by the start of its name, when only one name starts that way", () => {
+  const more = item("more", "Increase quantity of Earl Grey Tea", "+");
+  const less = item("less", "Reduce quantity of Earl Grey Tea", "−");
+  expect(match("click increase quantity", [more, less])).toMatchObject({ type: "one", candidate: { key: "more" } });
+  expect(match("click increase quantity", [more, less, item("other", "Increase quantity of Tahini", "+")]).type).toBe("choices");
 });

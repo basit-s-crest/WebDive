@@ -12,6 +12,8 @@ export interface StreamSetup {
 
 export interface Heard {
   partial?: string;
+  /** Probably a finished sentence. The final one follows, and is the same unless they go on talking. */
+  maybe?: string;
   /** A finished sentence. */
   final?: string;
   error?: string;
@@ -26,6 +28,8 @@ export interface Stream {
   waitFor?: string;
   audio?(sound: Int16Array): string;
   read(message: any): Heard;
+  /** Tells the service the names on the page changed. */
+  update?(hints: string[]): string;
   /** Sent before closing, so the service stops charging. */
   bye?(): string;
 }
@@ -60,8 +64,9 @@ export const STREAMS: Record<string, (setup: StreamSetup) => Stream> = {
     const failed = (m: any): Heard => (m.type === "Error" ? { error: m.description ?? "error" } : {});
     if (name.startsWith("flux")) {
       return {
-        url: address("wss://api.deepgram.com/v2/listen", common), protocols: ["bearer", token], bye,
-        read: (m) => (m.type !== "TurnInfo" ? failed(m) : m.event === "EndOfTurn" ? { final: m.transcript } : { partial: m.transcript }),
+        url: address("wss://api.deepgram.com/v2/listen", { ...common, eager_eot_threshold: "0.5", eot_timeout_ms: "2000" }), protocols: ["bearer", token], bye,
+        update: (names) => JSON.stringify({ type: "Configure", keyterms: names }),
+        read: (m) => (m.type !== "TurnInfo" ? failed(m) : m.event === "EndOfTurn" ? { final: m.transcript } : m.event === "EagerEndOfTurn" ? { maybe: m.transcript } : { partial: m.transcript }),
       };
     }
     const text = pieces();

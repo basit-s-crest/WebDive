@@ -7,7 +7,7 @@ By default the browser does the listening: free, nothing to set up, works in Chr
 | Provider | How it listens | Default model | Notes |
 |---|---|---|---|
 | *(none)* | In the browser | | Free. Chrome sends sound to Google by default |
-| `deepgram` | Live | `flux-general-en` for English, else `nova-3` | Flux is made to notice the end of a sentence |
+| `deepgram` | Live | `flux-general-en` for English, else `nova-3` | Flux is made to notice the end of a sentence. Live listening needs a key with the Member role or higher. With other keys, each sentence is sent as a recording |
 | `soniox` | Live | `stt-rt-v6` | |
 | `assemblyai` | Live | `assemblyai-stt-3-7-realtime` | Finds the language itself |
 | `elevenlabs` | Live | `scribe_v2_realtime` | |
@@ -55,12 +55,15 @@ Every request costs you money.
 
 ## Servers in other languages
 
-Laravel, Django, Rails and others can answer the same two requests themselves:
+Laravel, Django, Rails and others can answer the same requests themselves:
 
 | Request | Answer |
 |---|---|
-| `POST` with JSON `{}` | `{"provider": "clip"}`, or for a live service `{"provider": "deepgram", "token": "<short-lived key>"}` |
-| `POST` with a form: `audio` (WAV, 16 kHz), `lang`, `hints` (JSON list) | `{"versions": ["open pricing"]}`, most likely first |
+| `POST` with JSON `{}` | `{"provider": "clip"}`, with `"opus": true` if the service also takes Opus sound in an Ogg file. Or for a live service `{"provider": "deepgram", "token": "<short-lived key>"}` |
+| `POST` with JSON `{"warm": true}` | Anything. Someone started talking, so open the connection to the speech service now. Optional, but it can save a second |
+| `POST` with a form: `audio` (WAV at 16 kHz, or `audio/ogg` if you said `opus`), `lang`, `hints` (JSON list) | `{"versions": ["open pricing"]}`, most likely first |
+
+Check that the `Origin` header is your own site, and keep one connection to the speech service open: a new one for every sentence can add a second or more. In Python, that means one shared `requests.Session()`. In PHP, it needs version 8.5 or newer and `curl_share_init_persistent()`: older versions open a new connection for every sentence.
 
 `packages/server/src/providers.ts` shows the request each service expects.
 
@@ -74,6 +77,16 @@ This happens after any provider, in the browser:
 4. **Care.** The same sound is enough after "open" or "click". A similar sound is only offered as a choice. Numbers never match by sound: 41 is not 14.
 5. **Spelling.** "open p r y o r" and "prior spelled p r y o r" both work.
 6. **Choosing.** "The second one" or its name picks from the choices shown.
+
+A sentence is sent after 0.25 seconds of quiet, and again if the visitor goes on talking, so some are sent twice. How much quiet ends it depends on the words:
+
+| What was said so far | Ends after |
+|---|---|
+| A whole command: "open pricing" | 0.4 seconds |
+| Could go on: "type hello" | 0.5 seconds |
+| Only the start: "set the name to" | 1.3 seconds |
+
+Sound is compressed for Deepgram and Groq where the browser can do it, which halves the wait on a weak connection. Without an answer in 1.5 seconds it is sent again, at most three times. After that the logo shakes, and the visitor can say it again.
 
 ## Try one
 

@@ -1,9 +1,9 @@
 import type { Manifest, Route } from "@webdive/manifest";
 import { isDestructiveLabel, isUnsafePath } from "@webdive/manifest/safety";
-import { findLink, findSearchBox, flash, pageElements, submitSearch, trimPath, type PageElement } from "./dom.js";
+import { findLink, findSearchBox, flash, hold, ignore, pageElements, press, submitSearch, trimPath, type PageElement } from "./dom.js";
 import { match, normalize, targetOf, type Candidate, type Command, type NumberedPage, type Reasoning } from "./match.js";
 import { Forms } from "./forms.js";
-import { Speech, type Listener, type ListenerFactory } from "./speech.js";
+import { Speech, type Listener, type ListenerFactory, type Sense } from "./speech.js";
 
 export interface Choice {
   label: string;
@@ -17,6 +17,10 @@ export interface Result {
   /** A short sentence to show the visitor. */
   message: string;
   choices?: Choice[];
+  /** What it did to the page, for the UI: went somewhere, filled something in, or pressed or moved something. */
+  effect?: "go" | "fill" | "press";
+  /** The visitor has to do something by hand, so the message must be seen. */
+  notice?: boolean;
 }
 
 /** One command from start to finish. Read it top to bottom to see where it went wrong. */
@@ -37,6 +41,8 @@ export interface EngineEvents {
   /** Words as they are heard. `final` once the sentence is complete. */
   transcript: { text: string; final: boolean };
   result: Result;
+  /** Something was said, but the speech service did not answer. */
+  lost: string;
   problem: string;
 }
 
@@ -53,11 +59,20 @@ export interface EngineOptions {
   own?: Element | undefined;
 }
 
+/** What a sentence means here, and how to do it. Nothing happens until `run`. */
+interface Decision {
+  text: string;
+  understood: Omit<LogEntry["understood"], "text">;
+  run: () => Result;
+}
+
 const LOG_SIZE = 50;
 const RESUME = "webdive:listening";
 const ORDER = ["first|1st|1|one", "second|2nd|2|two", "third|3rd|3|three", "fourth|4th|4|four"]
   .map((words) => new RegExp(`^(?:(?:the|option|number) )*(?:${words})(?: (?:one|option))?$`));
 const YES = /^(yes|yeah|yep|yup|sure|ok|okay|confirm|do it|go ahead|yes please)$/;
+/** "Set the name to" and "show me the" have more to come. */
+const MORE_TO_COME = /(?:^| )(?:to|the|a|an|in|into|for|with|and|or|my|your|of|on|at|from|as|go|open|show|show me|set|type|write|enter|click|press|select|choose|search|find)$/;
 const NO = /^(no|nope|cancel|stop|never mind|nevermind|don't|do not|no thanks)$/;
 
 export class Engine {
@@ -73,6 +88,7 @@ export class Engine {
 
   constructor(options: EngineOptions = {}) {
     this.#options = options;
+    if (options.own) ignore(options.own);
     this.#forms = new Forms(options.own);
     const listen: ListenerFactory = options.speech ?? ((o) => new Speech(o));
     this.#speech = listen({
@@ -80,6 +96,8 @@ export class Engine {
       hints: () => this.#hints(),
       onPartial: (text) => this.#emit("transcript", { text, final: false }),
       onFinal: (versions) => this.#hear(versions),
+      sense: (versions) => this.#sense(versions),
+      onLost: () => this.#emit("lost", "I didn't catch that. Say it again"),
       onStop: (problem) => {
         remember(false);
         this.#emit("listening", false);
@@ -143,21 +161,44 @@ export class Engine {
 
   /** Recognition offers several versions of a sentence: use the first that means something here. */
   #hear(versions: string[]): void {
-    let chosen = versions[0]!;
-    if (!this.#pending) {
-      const types = versions.map((text) => this.#decide(text).understood.type);
-      const clear = types.findIndex((t) => t !== "none" && t !== "choices" && t !== "search");
-      const some = types.findIndex((t) => t !== "none");
-      chosen = versions[clear >= 0 ? clear : Math.max(some, 0)]!;
-    }
-    this.#handle(versions, chosen);
+    const started = performance.now();
+    this.#act(versions, this.#choose(versions), started);
+  }
+
+  #choose(versions: string[]): Decision {
+    if (this.#pending) return this.#decide(versions[0]!);
+    return hold(() => {
+      let some: Decision | undefined;
+      let first: Decision | undefined;
+      for (const text of versions) {
+        const decision = this.#decide(text);
+        const { type } = decision.understood;
+        if (type !== "none" && type !== "choices" && type !== "search") return decision;
+        if (type !== "none") some ??= decision;
+        first ??= decision;
+      }
+      return (some ?? first)!;
+    });
+  }
+
+  /** Tells the listener whether to wait for more. Changes nothing. */
+  #sense(versions: string[]): Sense {
+    if (this.#pending) return YES.test(normalize(versions[0]!)) || NO.test(normalize(versions[0]!)) ? "whole" : "unsure";
+    const { understood: { type }, text } = this.#choose(versions);
+    if (type === "none") return "part";
+    // What someone types or searches for can always go on.
+    if (type === "fill" || type === "search" || type === "choices" || type === "blocked") return MORE_TO_COME.test(normalize(text)) ? "part" : "unsure";
+    return "whole";
   }
 
   #handle(heard: string[], text: string): Result {
     const started = performance.now();
-    this.#emit("transcript", { text, final: true });
-    const { understood, run } = this.#decide(text);
+    return this.#act(heard, hold(() => this.#decide(text)), started);
+  }
+
+  #act(heard: string[], { text, understood, run }: Decision, started: number): Result {
     const milliseconds = performance.now() - started;
+    this.#emit("transcript", { text, final: true });
     // Someone may have just said a password, so keep it out of the log.
     if (understood.type === "blocked") return this.#perform(["(hidden)"], { text: "(hidden)", ...understood }, run, milliseconds);
     return this.#perform(heard, { text, ...understood }, run, milliseconds);
@@ -192,7 +233,11 @@ export class Engine {
     return result;
   }
 
-  #decide(text: string): { understood: Omit<LogEntry["understood"], "text">; run: () => Result } {
+  #decide(text: string): Decision {
+    return { text, ...this.#understand(text) };
+  }
+
+  #understand(text: string): Omit<Decision, "text"> {
     if (this.#pending) {
       const answer = normalize(text);
       if (YES.test(answer) || NO.test(answer)) {
@@ -245,10 +290,10 @@ export class Engine {
 
   #candidates(): { candidates: Candidate[]; numbered: NumberedPage[] } {
     const routes = this.#options.manifest?.routes ?? [];
-    const actions = this.#options.manifest?.actions ?? [];
+    const actions = new Map((this.#options.manifest?.actions ?? []).map((a) => [a.label, a]));
     const candidates: Candidate[] = [];
     const numbered: NumberedPage[] = [];
-    const go = (path: string, label: string): Candidate => ({ key: path, kind: "route", label, names: [label], value: () => this.#ask(label, isUnsafePath(path) || isDestructiveLabel(label), () => this.#go(path, label)) });
+    const go = (path: string, label: string): Candidate => ({ key: path, kind: "route", label, names: [label], value: () => this.#ask(label, isUnsafePath(path) || isDestructiveLabel(label, true), () => this.#go(path, label)) });
 
     for (const route of routes) {
       if (!route.params.length) candidates.push({ ...go(route.path, route.title), names: [route.title, ...route.synonyms, ...(route.path === "/" ? ["home page", "main page"] : [])] });
@@ -263,9 +308,9 @@ export class Engine {
     const counts = new Map<string, number>();
     for (const e of elements) counts.set(e.label, (counts.get(e.label) ?? 0) + 1);
     elements.forEach((e, index) => {
-      const known = actions.find((a) => a.label === e.label);
+      const known = actions.get(e.label);
       const full = (counts.get(e.label) ?? 0) > 1 && e.context && e.context !== e.label ? `${e.label}, ${e.context}` : e.label;
-      const risky = known?.destructive || e.element.hasAttribute("data-voice-destructive") || isDestructiveLabel(e.label) || (e.path !== undefined && isUnsafePath(e.path));
+      const risky = (known?.destructive && e.path === undefined) || e.element.hasAttribute("data-voice-destructive") || isDestructiveLabel(e.label, e.path !== undefined) || (e.path !== undefined && isUnsafePath(e.path));
       const path = e.path === undefined ? undefined : base && (e.path === base || e.path.startsWith(`${base}/`)) ? e.path.slice(base.length) || "/" : e.path;
       candidates.push({
         key: path ?? `element ${index}`, kind: "element", label: full,
@@ -296,14 +341,14 @@ export class Engine {
       if (link) link.click();
       else location.assign(address);
     }
-    return { status: "done", message: `Opening ${label}` };
+    return { status: "done", message: `Opening ${label}`, effect: "go" };
   }
 
   #click({ element }: PageElement, label: string): Result {
     if (!element.isConnected) return { status: "none", message: `${label} is no longer on the page` };
     flash(element);
-    element.click();
-    return { status: "done", message: element instanceof HTMLAnchorElement ? `Opening ${label}` : label };
+    press(element);
+    return element instanceof HTMLAnchorElement ? { status: "done", message: `Opening ${label}`, effect: "go" } : { status: "done", message: label, effect: "press" };
   }
 
   #search(query: string): Result {
@@ -311,21 +356,21 @@ export class Engine {
     if (!box) return { status: "none", message: "There is no search box here" };
     flash(box);
     submitSearch(box, query);
-    return { status: "done", message: `Searching for ${query}` };
+    return { status: "done", message: `Searching for ${query}`, effect: "fill" };
   }
 
   #command(command: Command): Result {
-    const done = (message: string): Result => ({ status: "done", message });
+    const done = (message: string, effect: Result["effect"] = "press"): Result => ({ status: "done", message, effect });
     const scroll = (top: number) => (scrollTarget().scrollBy({ top, behavior: "smooth" }));
     switch (command) {
-      case "back": history.back(); return done("Going back");
-      case "forward": history.forward(); return done("Going forward");
-      case "reload": location.reload(); return done("Reloading");
+      case "back": history.back(); return done("Going back", "go");
+      case "forward": history.forward(); return done("Going forward", "go");
+      case "reload": location.reload(); return done("Reloading", "go");
       case "down": scroll(innerHeight * 0.8); return done("Scrolling down");
       case "up": scroll(innerHeight * -0.8); return done("Scrolling up");
       case "top": scroll(-1e7); return done("Going to the top");
       case "bottom": scroll(1e7); return done("Going to the bottom");
-      case "stop": this.stop(); return done("Stopped listening");
+      case "stop": this.stop(); return { status: "done", message: "Stopped listening" };
       case "help": return { status: "choices", message: "You can say", choices: this.suggestions().filter((s) => !s.includes("…")).map((label) => ({ label, run: () => this.#decide(label).run() })) };
     }
   }

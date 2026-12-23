@@ -2,6 +2,7 @@
 // The services are stand-ins that answer with the messages in their documentation.
 import type { Browser, Page, WebSocketRoute } from "playwright-core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { Clipper } from "../../packages/core/src/cloud.js";
 import { launch, TEST_MIC } from "../support/browser.ts";
 import { serveCopy } from "../support/sites.ts";
 
@@ -87,6 +88,28 @@ const mic = (page: Page) => page.getByRole("button", { name: "Voice control" });
 const answer = (page: Page) => page.locator("webdive-voice .answer");
 const listening = (page: Page) => page.evaluate(() => (window as any).webdive.listening as boolean);
 
+it("tells a voice from a fan that starts, and from a knock", () => {
+  const clipper = new Clipper();
+  let steps = 0;
+  const sound = (seconds: number, level: number) => {
+    for (let i = 0; i < seconds * 20; i++) {
+      clipper.push(Int16Array.from({ length: 800 }, (_, n) => (n % 2 ? 1 : -1) * level * 32_768));
+      if (clipper.speaking) steps++;
+      if (clipper.quiet >= 10) clipper.end();
+    }
+  };
+  sound(1, 0.002);
+  sound(0.1, 0.3);
+  expect([clipper.speaking, clipper.sound()]).toEqual([true, undefined]); // A knock.
+  sound(2, 0.002);
+  steps = 0;
+  sound(60, 0.03); // The fan.
+  expect(steps).toBeLessThan(80);
+  sound(1, 0.2);
+  expect(clipper.speaking).toBe(true); // A voice over the fan.
+  expect(clipper.sound()!.length / 16_000).toBeGreaterThan(1);
+});
+
 describe.concurrent("speech services", () => {
   it.each(Object.entries(SERVICES))("%s: sound goes out, words come back, and the page opens", async (name, fake) => {
     const messages: Message[] = [];
@@ -118,7 +141,8 @@ describe.concurrent("speech services", () => {
       if (at < 0) return route.fallback();
       clips++;
       wav ??= body.subarray(at);
-      await route.fulfill({ json: { versions: clips === 1 ? ["open crisis", "open pricing"] : [] } });
+      if (clips === 1) return route.abort(); // A dropped connection: the same sentence is sent again.
+      await route.fulfill({ json: { versions: clips === 2 ? ["open crisis", "open pricing"] : [] } });
     }));
     // The test beeps are shorter than a word, so play a steady tone as a voice would sound, then stop.
     await page.evaluate(() => {
@@ -127,8 +151,8 @@ describe.concurrent("speech services", () => {
         const tone = context.createOscillator();
         const out = context.createMediaStreamDestination();
         tone.connect(out);
-        tone.start(context.currentTime + 0.4);
-        tone.stop(context.currentTime + 1.4);
+        tone.start(context.currentTime + 1); // After the microphone is ready, so none of it is missed.
+        tone.stop(context.currentTime + 2);
         return out.stream;
       };
     });
@@ -139,6 +163,105 @@ describe.concurrent("speech services", () => {
     const seconds = wav!.readUInt32LE(40) / 32_000;
     expect(seconds).toBeGreaterThan(1.3);
     expect(seconds).toBeLessThan(2.6);
+    await page.context().close();
+  });
+
+  it("answers soon after a sentence, sends it again when the first try stalls, and waits for the whole sentence", async () => {
+    let clips = 0;
+    const lengths: number[] = [];
+    const page = await open({ provider: "clip" }, (p) => p.route("**/voice", async (route) => {
+      const body = route.request().postDataBuffer()!;
+      if (body.indexOf("RIFF") < 0) return route.fallback();
+      lengths.push(body.length);
+      if (++clips === 2) return; // The whole sentence, and this try never gets an answer.
+      await route.fulfill({ json: { versions: [clips === 1 ? "open contact us" : "open pricing"] } }).catch(() => {}); // The first was given up.
+    }));
+    // A pause of 0.35 s in the middle: long enough to send a first part, too short to end the sentence.
+    await page.evaluate(() => {
+      navigator.mediaDevices.getUserMedia = async () => {
+        const context = new AudioContext();
+        const out = context.createMediaStreamDestination();
+        for (const [from, to] of [[0.4, 1], [1.35, 2]] as const) {
+          const tone = context.createOscillator();
+          tone.connect(out);
+          tone.start(context.currentTime + from);
+          tone.stop(context.currentTime + to);
+        }
+        return out.stream;
+      };
+    });
+    await mic(page).click();
+    await page.waitForURL("**/pricing");
+    expect(clips).toBeGreaterThanOrEqual(3);
+    expect(lengths[1]).toBeGreaterThan(lengths[0]! * 1.5);
+    expect(lengths[2]).toBe(lengths[1]);
+    await page.context().close();
+  });
+
+  /** Plays a voice-like tone at these times, in seconds, instead of the microphone. */
+  const talk = (page: Page, ...times: [number, number][]) => page.evaluate((list) => {
+    navigator.mediaDevices.getUserMedia = async () => {
+      const context = new AudioContext();
+      const out = context.createMediaStreamDestination();
+      for (const [from, to] of list) {
+        const tone = context.createOscillator();
+        tone.connect(out);
+        tone.start(context.currentTime + from);
+        tone.stop(context.currentTime + to);
+      }
+      return out.stream;
+    };
+  }, times);
+
+  it("waits for someone who stops to think, and sends small recordings when the service takes them", async () => {
+    const sent: Buffer[] = [];
+    const page = await open({ provider: "clip", opus: true }, (p) => p.route("**/voice", async (route) => {
+      const body = route.request().postDataBuffer()!;
+      const at = body.indexOf("OggS");
+      if (at < 0) return route.fallback();
+      sent.push(body.subarray(at));
+      // The first part ends in the middle of a command.
+      await route.fulfill({ json: { versions: [sent.length === 1 ? "Open the" : "Open the pricing."] } }).catch(() => {});
+    }));
+    await talk(page, [1, 1.8], [2.7, 3.5]); // A pause of 0.9 s.
+    await mic(page).click();
+    await page.waitForURL("**/pricing");
+    expect(sent).toHaveLength(2);
+    expect(sent[1]!.length).toBeLessThan(20_000); // About 90,000 as WAV.
+    // Any player can read it, and it has both parts with the pause between them.
+    const seconds = await page.evaluate(async (base64) => {
+      const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+      return (await new AudioContext().decodeAudioData(bytes.buffer)).duration;
+    }, sent[1]!.toString("base64"));
+    expect(seconds).toBeGreaterThan(2.5);
+    expect(seconds).toBeLessThan(4);
+    await page.context().close();
+  });
+
+  it("acts before a live service is certain, does nothing twice, and keeps what was said after", async () => {
+    const messages: Message[] = [];
+    let socket: WebSocketRoute | undefined;
+    const page = await open({ provider: "deepgram", token: "T" }, (p) => p.routeWebSocket(/deepgram/, (s) => { socket = s; s.onMessage((m) => void messages.push(m)); }));
+    await page.evaluate(() => {
+      history.replaceState(null, "", "/pricing");
+      document.body.insertAdjacentHTML("beforeend", '<button onclick="window.n = (window.n ?? 0) + 1; this.insertAdjacentHTML(\'afterend\', \'<button>Brand new thing</button>\')">Count sheep</button><button onclick="document.title = \'second\'">Second thing</button>');
+    });
+    await mic(page).click();
+    await expect.poll(() => messages.length).toBeGreaterThan(0);
+    const say = (event: string, transcript: string) => socket!.send(JSON.stringify({ type: "TurnInfo", event, transcript }));
+    const count = () => page.evaluate(() => (window as any).n);
+    say("EagerEndOfTurn", "Click the"); // Only the start.
+    say("EagerEndOfTurn", "Click count sheep");
+    await expect.poll(count).toBe(1);
+    say("EndOfTurn", "Click count sheep.");
+    say("EagerEndOfTurn", "Click count sheep");
+    await expect.poll(count).toBe(2);
+    say("TurnResumed", "Click count sheep");
+    say("EndOfTurn", "Click count sheep click second thing");
+    await expect.poll(() => page.title()).toBe("second");
+    expect(await count()).toBe(2);
+    // The new button's name is passed on.
+    await expect.poll(() => messages.some((m) => typeof m === "string" && m.includes('"Configure"') && m.includes("Brand new thing"))).toBe(true);
     await page.context().close();
   });
 

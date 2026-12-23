@@ -9,3 +9,4 @@ artifacts/**/webdive-cloud.js
 artifacts/**/webdive.manifest.json
 test/checkpoints/
 .vitest/
+live/
