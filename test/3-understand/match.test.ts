@@ -110,3 +110,11 @@ it("presses a button by the start of its name, when only one name starts that wa
   expect(match("click increase quantity", [more, less])).toMatchObject({ type: "one", candidate: { key: "more" } });
   expect(match("click increase quantity", [more, less, item("other", "Increase quantity of Tahini", "+")]).type).toBe("choices");
 });
+
+describe("words for buttons", () => {
+  const calls: Candidate[] = [{ key: "/calls", kind: "route", label: "Call Mode", names: ["Call Mode", "calls"], value: 0 }];
+  it("does not open a page that only sounds like a button", () => {
+    expect(match("click close", calls).type).toBe("none");
+    expect(match("open calls", calls).type).toBe("one");
+  });
+});

@@ -21,7 +21,7 @@ const KEYS: Record<string, Key> = {
   enter: "Enter", return: "Enter", escape: "Escape", esc: "Escape", tab: "Tab", space: "Space", "space bar": "Space", spacebar: "Space", backspace: "Backspace",
   up: "ArrowUp", down: "ArrowDown", left: "ArrowLeft", right: "ArrowRight",
 };
-const FIELD_WORD = / (?:field|box|input|text box|textbox|text field)$/i;
+const FIELD_WORD = / (?:field|box|bar|input|text box|textbox|text field)$/i;
 
 export function parseInput(text: string): Input | undefined {
   // Keep capitals and punctuation, because they may be part of what the visitor wants to type.
@@ -66,7 +66,7 @@ export function parseInput(text: string): Input | undefined {
   return undefined;
 }
 
-const fieldName = (text: string) => text.replace(FIELD_WORD, "").replace(/^(?:the|my|your) /i, "").trim();
+const fieldName = (text: string) => text.replace(FIELD_WORD, "").replace(/^(?:the|my|your|his|her|their) /i, "").trim();
 const tidy = ({ value, field }: Pair): Pair => ({ value: value.trim(), field: fieldName(field) });
 
 /** Every way to cut the text in two at one of the words. */
@@ -124,7 +124,8 @@ function toDate(plain: string, today: Date): string | undefined {
   if (shifted !== undefined) return format(new Date(today.getFullYear(), today.getMonth(), today.getDate() + shifted));
   if (/^\d{4} \d{2} \d{2}$/.test(plain)) return plain.replace(/ /g, "-");
   // "3 4 2027" could be March or April, so a month must be named.
-  const text = plain.replace(/\b(\d+)(?:st|nd|rd|th)\b/g, "$1").replace(/\b(?:the|of) ?/g, "").trim();
+  // "Nineteen ninety five" is 1995.
+  const text = plain.replace(/\b(\d+)(?:st|nd|rd|th)\b/g, "$1").replace(/\b(?:the|of) ?/g, "").trim().replace(/ (19|20) (\d{2})$/, " $1$2");
   const m = /^(?:(\d{1,2}) ([a-z]+)|([a-z]+) (\d{1,2}))(?: (\d{4}))?$/.exec(text);
   const name = m?.[2] ?? m?.[3];
   const month = name && name.length >= 3 ? MONTHS.findIndex((full) => full.startsWith(name)) : -1;

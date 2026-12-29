@@ -1,5 +1,6 @@
 // Listens with a speech service instead of the browser. The site's own server holds the key: see packages/server.
 // Live services get the sound as it is spoken. Others get one short recording per sentence.
+import type { Ear } from "./assist.js";
 import type { Listener, ListenerFactory, SpeechOptions } from "./speech.js";
 import { STREAMS, type Heard, type Stream, type StreamSetup } from "./streams.js";
 
@@ -218,6 +219,57 @@ function insist<T>(ask: () => Promise<T>): Promise<T> {
   });
 }
 
+/** Gives 50 ms of sound at a time, until the signal is aborted. */
+async function openMic(file: string, signal: AbortSignal, take: (sound: Int16Array) => void): Promise<void> {
+  if (!navigator.mediaDevices) throw new DOMException("Needs HTTPS", "NotAllowedError");
+  const mic = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+  const context = new AudioContext();
+  const close = () => {
+    for (const track of mic.getTracks()) track.stop();
+    void context.close();
+  };
+  if (signal.aborted) return close();
+  signal.addEventListener("abort", close);
+  await context.audioWorklet.addModule(file);
+  if (signal.aborted) return;
+  const node = new AudioWorkletNode(context, "webdive-mic", { numberOfOutputs: 0 });
+  node.port.onmessage = ({ data }) => { if (!signal.aborted) take(data); };
+  context.createMediaStreamSource(mic).connect(node);
+  // Browsers keep sound off until the visitor has used the page.
+  void context.resume();
+}
+
+/** Remembers the last 15 seconds of sound while the browser listens, so a language model can hear the sentence itself. */
+export function earOf(file: string): Ear {
+  let run: AbortController | undefined;
+  let kept: Int16Array[] = [];
+  return {
+    open() {
+      if (run) return;
+      const mine = (run = new AbortController());
+      openMic(file, mine.signal, (sound) => { if (kept.push(sound) > 300) kept.shift(); }).catch((error) => {
+        console.warn("WebDive works without a recording:", error);
+        mine.abort();
+      });
+    },
+    close() {
+      run?.abort();
+      run = undefined;
+      kept = [];
+    },
+    async take(milliseconds) {
+      const parts = kept.slice(-Math.ceil(milliseconds / 50));
+      if (parts.length < 6) return undefined;
+      const all = new Int16Array(parts.reduce((n, p) => n + p.length, 0));
+      parts.reduce((at, p) => (all.set(p, at), at + p.length), 0);
+      const bytes = new Uint8Array(await toWav(all).arrayBuffer());
+      let text = "";
+      for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+      return btoa(text);
+    },
+  };
+}
+
 /** What our server answers when asked how to listen. */
 interface Session { provider: string; token?: string; model?: string; hints?: boolean; /** The service takes compressed sound. */ opus?: boolean }
 
@@ -260,23 +312,8 @@ class CloudSpeech implements Listener {
     this.options.onStop(problem);
   }
 
-  async #openMic(run: AbortController): Promise<void> {
-    if (!navigator.mediaDevices) throw new DOMException("Needs HTTPS", "NotAllowedError");
-    const mic = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
-    const context = new AudioContext();
-    const close = () => {
-      for (const track of mic.getTracks()) track.stop();
-      void context.close();
-    };
-    if (run.signal.aborted) return close();
-    run.signal.addEventListener("abort", close);
-    await context.audioWorklet.addModule(this.file);
-    if (run.signal.aborted) return;
-    const node = new AudioWorkletNode(context, "webdive-mic", { numberOfOutputs: 0 });
-    node.port.onmessage = ({ data }) => { if (!run.signal.aborted) this.#take(data); };
-    context.createMediaStreamSource(mic).connect(node);
-    // Browsers keep sound off until the visitor has used the page.
-    void context.resume();
+  #openMic(run: AbortController): Promise<void> {
+    return openMic(this.file, run.signal, (sound) => this.#take(sound));
   }
 
   async #connect(run: AbortController): Promise<void> {

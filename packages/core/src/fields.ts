@@ -1,6 +1,6 @@
 // Finds and changes form fields the way a person would, so the site's own code notices.
-import { all, around, isVisible, once, reachable, textOf } from "./dom.js";
-import { similarity, words } from "./match.js";
+import { all, around, isVisible, nameOf, once, press, reachable, textOf, usable } from "./dom.js";
+import { named } from "./named.js";
 
 export type Editable = HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | HTMLElement;
 
@@ -12,10 +12,22 @@ export interface Field {
   blocked: boolean;
 }
 
-const clean = (text: string | null | undefined) => (text ?? "").replace(/\s+/g, " ").trim();
+/** Without the invisible characters some sites use to hold a place. */
+const clean = (text: string | null | undefined) => (text ?? "").replace(/[\s\u200b\u2060]+/g, " ").trim();
 const NOT_TYPED = ["hidden", "submit", "button", "reset", "image", "checkbox", "radio", "file"];
-const FIELDS = `input:not(${NOT_TYPED.map((t) => `[type=${t}]`).join(", ")}), textarea, select, [contenteditable=""], [contenteditable=true], [contenteditable=plaintext-only], [role=textbox]`;
-const SECRET = /pass ?(word|code|phrase)|\bpwd\b|\botp\b|one.?time|verification code|\bcvv\b|\bcvc\b|\bcsc\b|security code|(credit|debit|payment)? ?card ?(number|no\b|num)|card ?expir|\biban\b|(bank|account) (account )?number|routing number|sort code|\bifsc\b|\bssn\b|social security|aadhaa?r|\bpan (number|card)|passport n/i;
+const FIELDS = `input:not(${NOT_TYPED.map((t) => `[type=${t}]`).join(", ")}), textarea, select, [contenteditable=""], [contenteditable=true], [contenteditable=plaintext-only], [role=textbox], [role=combobox], [aria-haspopup=listbox], [role=group], [role=radiogroup]`;
+/** Dropdowns that sites draw themselves. */
+export const isCombo = (e: Element) => !(e instanceof HTMLSelectElement) && e.matches("[role=combobox], [aria-haspopup=listbox]");
+/** Date fields made of a separate month, day and year. */
+const dateParts = (e: Element) => (e.matches("[role=group]") ? [...e.querySelectorAll<HTMLElement>("[role=spinbutton]")] : []);
+export const isDateGroup = (e: Element) => dateParts(e).length === 3 && dateParts(e).some((part) => part.ariaValueMax === "31");
+/** A few buttons or radio buttons to choose one from, such as Yes and No. */
+export const choicesIn = (e: Element): HTMLElement[] => (e.matches("[role=group], [role=radiogroup]") ? [...e.querySelectorAll<HTMLElement>("button, [role=radio], input[type=radio]")].filter((b) => usable(b) && nameOf(b)) : []);
+export const isChoice = (e: Element) => { const { length } = choicesIn(e); return length > 1 && length < 9 && !e.querySelector("input:not([type=radio]), select, textarea"); };
+/** Not a field of its own: a part of another one, or a group of something else. */
+const isPart = (e: Element) => (e.matches("[role=group], [role=radiogroup]") && !isDateGroup(e) && !isChoice(e)) || (e.matches("[role=spinbutton]") && e.closest("[role=group]") !== null) ||
+  (isCombo(e) && !(e instanceof HTMLInputElement) && e.querySelector("input:not([aria-hidden=true])") !== null);
+export const SECRET = /pass ?(word|code|phrase)|\bpwd\b|\botp\b|one.?time|verification code|\bcvv\b|\bcvc\b|\bcsc\b|security code|(credit|debit|payment)? ?card ?(number|no\b|num)|card ?expir|\biban\b|(bank|account) (account )?number|routing number|sort code|\bifsc\b|\bssn\b|social security|aadhaa?r|\bpan (number|card)|passport n/i;
 /** A PIN is secret, but in India a "PIN code" is part of an address. */
 const PIN = /\bpin\b/i;
 const POSTAL = /\bpin ?code\b|\bpostal|\bpostcode|\bzip\b/i;
@@ -27,17 +39,49 @@ const spaced = (text: string) => clean(text.replace(/([a-z])([A-Z])/g, "$1 $2").
 /** A label's own words, without those of a field inside it. */
 export function labelText(label: Element): string {
   const copy = label.cloneNode(true) as Element;
-  for (const inner of copy.querySelectorAll("select, textarea, input, button, [contenteditable]")) inner.remove();
+  for (const inner of copy.querySelectorAll("select, textarea, input, button, a, [role=button], [contenteditable], script, style")) inner.remove();
   return clean(copy.textContent).replace(/\s*[*:]+$/, "");
 }
 
+/** Words drawn next to a field that are not linked to it: a label or a short text before it. */
+function nearby(element: Element): string {
+  for (let at = element, up = 0; at.parentElement && up < 5; at = at.parentElement, up++) {
+    for (let before = at.previousElementSibling; before; before = before.previousElementSibling) {
+      // A label can share its row with small buttons, such as a unit to switch.
+      const text = before.matches("button, a, [role=button], script, style") || !isVisible(before) ? "" : labelText(before);
+      if (!text) continue;
+      return text.length <= 40 && ![...before.querySelectorAll(FIELDS)].some((f) => !isPart(f) && !isChoice(f)) ? text : "";
+    }
+    // Further out, the words could belong to another field.
+    if ([...at.parentElement.querySelectorAll(FIELDS)].some((other) => !at.contains(other) && !other.contains(at) && !isPart(other) && !isChoice(other) && isVisible(other))) return "";
+  }
+  return "";
+}
+
+/** Other words people use for the same thing. */
+const alsoCalled = (names: string[]) => [
+  ...(names.some((n) => /^date of birth$|^dob$|^birth ?da(?:y|te)$/i.test(n)) ? ["birthday", "birth date", "date of birth", "dob"] : []),
+  ...(names.some((n) => /^(?:last name|surname|family name)$/i.test(n)) ? ["surname", "last name"] : []),
+  ...(names.some((n) => /^(?:contact|mobile|phone|cell|telephone)(?: phone)? ?(?:number|no\.?)?$/i.test(n)) ? ["phone number", "mobile number", "contact number"] : []),
+];
+
+/** The name of a dropdown, or what it shows when it has none. */
+export const comboName = (element: HTMLElement) => toField(element).label;
+
 function toField(element: Editable): Field {
   const labels = "labels" in element ? [...((element as HTMLInputElement).labels ?? [])].map(labelText).filter(Boolean) : [];
-  const given = [clean(element.dataset["voice"]), textOf(element, element.getAttribute("aria-labelledby")), clean(element.getAttribute("aria-label")), ...labels,
-    clean(element.getAttribute("placeholder")), clean(element.title), spaced(element.getAttribute("name") ?? ""), spaced(element.id)].filter(Boolean);
+  // A dropdown is often labelled by its label and by itself, which would add the value to its name.
+  const labelledBy = (element.getAttribute("aria-labelledby") ?? "").split(/\s+/).filter((id) => id && id !== element.id).join(" ");
+  const linked = [clean(element.dataset["voice"]), textOf(element, labelledBy), clean(element.getAttribute("aria-label")), ...labels].filter(Boolean);
+  if (!linked.length) linked.push(...[nearby(element)].filter(Boolean));
+  // What a dropdown shows is its value, so it is only a name when there is no other.
+  const shown = !linked.length && isCombo(element) && !(element instanceof HTMLInputElement) ? clean(element.textContent) : "";
+  const given = [...linked,
+    clean(element.getAttribute("placeholder")), clean(element.getAttribute("aria-placeholder")), clean(element.dataset["placeholder"]), shown, clean(element.title), spaced(element.getAttribute("name") ?? ""), spaced(element.id)].filter(Boolean);
   const group = clean(element.closest("fieldset, [role=group]")?.querySelector("legend")?.textContent);
   const synonyms = (element.dataset["voiceSynonyms"] ?? "").split(",").map(clean).filter(Boolean);
-  const names = [...new Set([...given, ...synonyms])];
+  // "Rent ($/SF)" is just "rent" to people.
+  const names = [...new Set([...given, ...given.map((name) => clean(name.replace(/\(.*?\)/g, ""))).filter(Boolean), ...synonyms, ...alsoCalled(given)])];
   const autocomplete = element.getAttribute("autocomplete") ?? "";
   return {
     element, label: given[0] ?? "this field",
@@ -47,32 +91,84 @@ function toField(element: Editable): Field {
   };
 }
 
-export const isField = (target: EventTarget | null): target is Editable => target instanceof HTMLElement && target.matches(FIELDS);
+export const isField = (target: EventTarget | null): target is Editable => target instanceof HTMLElement && target.matches(FIELDS) && !isPart(target);
 export const fieldOf = (element: Editable): Field => toField(element);
 
-export const pageFields = (own: Element | undefined): Field[] => once("fields", () => all<Editable>(FIELDS)
-  .filter((e) => !own?.contains(e) && isVisible(e) && !e.matches(":disabled, [aria-disabled=true]") && !(e as HTMLInputElement).readOnly && reachable(e))
-  .map(toField));
-
-/** Items whose name fits, best first. Several come back only when they fit equally well. */
-export function named<T extends { names: string[] }>(items: T[], spoken: string, least = 0.75): { items: T[]; score: number } {
-  const said = words(spoken);
-  const scored = items.map((item) => ({
-    item,
-    score: Math.max(0, ...item.names.map((name) => {
-      const parts = words(name);
-      // "Agree" is enough for "I agree to the terms and conditions".
-      const inside = said.join("").length > 2 && said.every((word) => parts.includes(word));
-      return Math.max(similarity(said, parts), inside ? 0.8 : 0);
-    })),
-  })).filter((s) => s.score >= least).sort((a, b) => b.score - a.score);
-  const best = scored[0]?.score ?? 0;
-  return { items: scored.filter((s) => best - s.score < 0.02).map((s) => s.item), score: best };
-}
+export const pageFields = (own: Element | undefined): Field[] => once("fields", () => {
+  const fields = allFields(own);
+  // Buttons for a field's unit carry the name of that field, and groups without a name cannot be asked for.
+  const typed = new Set(fields.filter((f) => !isChoice(f.element)).map((f) => f.label));
+  return fields.filter((f) => !isChoice(f.element) || (f.label !== "this field" && !typed.has(f.label)));
+});
+const allFields = (own: Element | undefined): Field[] => all<Editable>(FIELDS)
+  .filter((e) => !own?.contains(e) && !isPart(e) && isVisible(e) && !e.matches(":disabled, [aria-disabled=true]") && !(e as HTMLInputElement).readOnly && reachable(e))
+  .map(toField);
 
 export const isMultiline = (e: Editable) => !(e instanceof HTMLInputElement) && !(e instanceof HTMLSelectElement);
 export const typeOf = (e: Editable) => (e instanceof HTMLInputElement ? e.type : "textarea");
 export const read = (e: Editable) => ("value" in e ? String(e.value) : e.innerText);
+
+/** The hidden box behind a date made of parts takes the whole date, in the order the parts are shown. */
+export function writeDate(group: Editable, iso: string): boolean {
+  const parts = dateParts(group);
+  const box = group.querySelector<HTMLInputElement>("input[aria-hidden=true]");
+  const [year, month, day] = iso.split("-") as [string, string, string];
+  const between = /[^\p{L}\p{N}\s\p{C}]/u.exec(parts[0]!.parentElement?.textContent ?? "")?.[0] ?? "/";
+  if (!box || parts.some((part) => part.inputMode === "text")) return false;
+  return write(box, parts.map((part) => (part.ariaValueMax === "12" ? month : part.ariaValueMax === "31" ? day : year)).join(between));
+}
+
+const pause = (ms: number) => new Promise((go) => setTimeout(go, ms));
+async function until<T>(test: () => T | undefined, ms: number): Promise<T | undefined> {
+  for (const end = performance.now() + ms; ; await pause(40)) {
+    const found = test();
+    if (found !== undefined || performance.now() > end) return found;
+  }
+}
+
+/** Open a drawn dropdown and pick what was said. Lists can load late, so this takes a moment. */
+export async function pickFrom(element: HTMLElement, spoken: string): Promise<{ picked?: string; offered: string[]; free?: boolean }> {
+  const typed = element instanceof HTMLInputElement && !element.readOnly;
+  const options = () => {
+    const ids = (element.getAttribute("aria-controls") ?? element.getAttribute("aria-owns"))?.split(/\s+/) ?? [];
+    const own = ids.map((id) => (element.getRootNode() as Document).getElementById?.(id)).find((e) => e?.isConnected);
+    const list = own ?? all<HTMLElement>("[role=listbox]").filter(isVisible).at(-1);
+    const found = [...(list?.querySelectorAll<HTMLElement>("[role=option]") ?? [])].filter((o) => isVisible(o) && !o.matches("[aria-disabled=true]"))
+      .map((o) => ({ element: o, label: nameOf(o), names: [nameOf(o)] })).filter((o) => o.label);
+    return found.length ? found : undefined;
+  };
+  const fitting = () => {
+    const { items } = named(options() ?? [], spoken);
+    return items.length ? items : undefined;
+  };
+  element.focus();
+  if (typed) write(element, spoken);
+  else if (!options()) press(element);
+  let fits = await until(fitting, typed ? 1500 : 600);
+  if (!fits && typed) {
+    write(element, ""); // The word may be misheard, so look through the whole list.
+    if (!options()) press(element);
+    fits = await until(fitting, 600);
+    if (!fits && !options()) {
+      write(element, spoken); // There is no list: any text is fine here.
+      return { offered: [], free: true };
+    }
+  }
+  const labels = (fits ?? options() ?? []).map((o) => o.label);
+  const close = () => {
+    const at = document.activeElement ?? element;
+    for (const type of ["keydown", "keyup"]) at.dispatchEvent(new KeyboardEvent(type, { key: "Escape", code: "Escape", bubbles: true, cancelable: true }));
+  };
+  if (fits?.length !== 1) {
+    close();
+    return { offered: labels };
+  }
+  const [option] = fits;
+  const several = option!.element.closest("[aria-multiselectable=true]") !== null;
+  if (!several || option!.element.ariaSelected !== "true") press(option!.element);
+  if (several && !typed) close();
+  return { picked: option!.label, offered: [] };
+}
 
 /** Returns false when the field did not accept the value. */
 export function write(element: Editable, value: string): boolean {

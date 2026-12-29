@@ -91,7 +91,7 @@ export function createWidget(options: Omit<EngineOptions, "own"> = {}): { elemen
     if (final) addEventListener("beforeunload", leave, { once: true });
     else if (!WORKING.includes(logo.dataset["phase"] as Phase)) show("hear", 900);
   });
-  engine.on("result", ({ status, message, choices: offered, effect, notice }: Result) => {
+  engine.on("result", ({ status, message, choices: offered, effect, notice, later }: Result) => {
     // Talk in between does not lose the choices on offer.
     if (status === "none" && !notice && asking && choices.childElementCount && !confirming) return show("miss", 500);
     confirming = status === "confirm";
@@ -99,7 +99,7 @@ export function createWidget(options: Omit<EngineOptions, "own"> = {}): { elemen
     say(message, asking || notice === true, confirming
       ? [["Yes", () => void engine.confirm(true)], ["No", () => void engine.confirm(false)]]
       : (offered ?? []).map((c) => [c.label, () => void c.run()]));
-    if (effect) show(effect, WORK_TIME);
+    if (effect) show(effect, later ? 60_000 : WORK_TIME); // The end of it changes the logo sooner.
     else if (status === "none") show("miss", 500);
     else rest();
   });

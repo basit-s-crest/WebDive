@@ -1,12 +1,16 @@
 // Carries out form and key commands on the page.
 import { isDestructiveLabel } from "@webdive/manifest/safety";
-import { all, around, flash, isVisible, nameOf, press as pressMouse, reachable } from "./dom.js";
+import { all, around, findSearchBox, flash, isVisible, nameOf, press as pressMouse, reachable, submitSearch, usable } from "./dom.js";
 import type { Result } from "./engine.js";
-import { fieldOf, isField, isMultiline, isOn, named, OFF, optionsOf, pageFields, read, TOGGLES, typeOf, write, type Editable, type Field, type Option, type Toggle } from "./fields.js";
+import { choicesIn, fieldOf, isChoice, isCombo, isDateGroup, isField, isMultiline, isOn, OFF, optionsOf, pageFields, pickFrom, read, TOGGLES, typeOf, write, writeDate, type Editable, type Field, type Option, type Toggle } from "./fields.js";
+import { named } from "./named.js";
+import { missing, spot, withoutName, type Part } from "./phrases.js";
+import type { AssistRequest } from "./assist.js";
+import { ORDERS, RESPELL, spelled } from "./spelling.js";
 import { parseInput, toFieldValue, type Input, type Key } from "./input.js";
 
 export interface FormStep {
-  type: "fill" | "choose" | "check" | "field" | "key" | "submit" | "undo" | "blocked" | "choices" | "none";
+  type: "fill" | "choose" | "check" | "field" | "key" | "submit" | "undo" | "blocked" | "choices" | "search" | "none";
   target?: string;
   run: () => Result;
   /** Ask this first. */
@@ -15,11 +19,18 @@ export interface FormStep {
 
 const done = (message: string, effect: Result["effect"] = "fill"): Result => ({ status: "done", message, effect });
 const none = (message: string): Result => ({ status: "none", message });
+/** How long after naming a field the next words are for that field. */
+const WAIT = 20_000;
 
 export class Forms {
   /** The field in use. Clicking our mic takes the focus away from it, so remember it. */
   #current: Editable | undefined;
   #undo: { element: Editable; label: string; before: string; after: string } | undefined;
+
+  /** A field that was named without a value: "first name", and then "John". */
+  /** What voice wrote in each field. */
+  readonly #written = new WeakMap<Element, string>();
+  #waiting: { field: Field; until: number } | undefined;
 
   constructor(private readonly own: Element | undefined) {
     document.addEventListener("focusin", (event) => {
@@ -35,11 +46,16 @@ export class Forms {
 
   /** Name of the first field voice can fill, for the examples. */
   get first(): string | undefined {
-    return pageFields(this.own).find((f) => !f.blocked)?.label;
+    return pageFields(this.own).find((f) => !f.blocked && !isChoice(f.element))?.label;
   }
 
   /** Undefined when this is not a form command, so it can be matched to pages and buttons instead. */
   understand(text: string): FormStep | undefined {
+    const letters = spelled(RESPELL.exec(text.trim())?.[1] ?? "");
+    const emptied = /^(?:please )?(?:make|set|leave) (?:the |my )?(.+?) (?:to )?(?:empty|blank)[.!]?$/i.exec(text.trim())?.[1];
+    const field = emptied && this.clear(emptied);
+    if (field) return field;
+    if (letters && this.current) return this.#put(fieldOf(this.current), letters);
     const input = parseInput(text);
     if (!input) return undefined;
     switch (input.kind) {
@@ -62,6 +78,137 @@ export class Forms {
       case "submit": return this.#submit();
       case "undo": return this.#undoLast();
     }
+  }
+
+  /**
+   * Looks for the names of fields anywhere in the sentence. Undefined when there are none.
+   * With `sure`, only when it cannot be about a page or a button.
+   */
+  guess(text: string, sure = false): FormStep | undefined {
+    const box = findSearchBox();
+    const fields = pageFields(this.own).map((f) => (f.element === box ? { ...f, names: [...f.names, "search bar", "search"] } : f));
+    const spotted = spot(text, fields, (f) => f.element instanceof HTMLTextAreaElement || f.element.isContentEditable);
+    if (spotted && (spotted.sure || !sure)) {
+      const steps = spotted.parts.map((part) => this.#part(part));
+      return steps.find((s) => s.type === "blocked") ?? (steps.length > 1 ? this.#several(steps) : steps[0]);
+    }
+    if (sure) return undefined;
+    const name = missing(text);
+    return name === undefined ? undefined : { type: "none", run: () => none(`I can't find a field called "${name}"`) };
+  }
+
+  /** Undefined when the page has no such field. */
+  fill(name: string, value: string): FormStep | undefined {
+    const { items } = named(pageFields(this.own), name, 0.85);
+    const dropped = /^remove (.+)$/i.exec(value)?.[1];
+    if (dropped && items[0] && !items[0].blocked && !read(items[0].element).toLowerCase().includes(dropped.toLowerCase())) {
+      return { type: "none", run: () => none(`I can't find "${dropped}" in ${items[0]!.label}`) };
+    }
+    return items.length ? this.#part({ fields: items, value }) : undefined;
+  }
+
+  /** Changes part of a field. */
+  replace(name: string, from: string, to: string): FormStep | undefined {
+    const { items: [field] } = named(pageFields(this.own), name, 0.85);
+    if (!field) return undefined;
+    if (field.blocked) return this.#blocked(field);
+    const before = read(field.element);
+    const at = before.toLowerCase().lastIndexOf(from.toLowerCase().trim());
+    if (at < 0 || !("value" in field.element)) return { type: "none", target: field.label, run: () => ({ ...none(`I can't find "${from}" in ${field.label}`), notice: true }) };
+    const next = `${before.slice(0, at)}${to}${before.slice(at + from.trim().length)}`.replace(/ {2,}/g, " ").trim();
+    return this.#set(field, next, false, true);
+  }
+
+  clear(name: string): FormStep | undefined {
+    const { items: [field] } = named(pageFields(this.own), name, 0.85);
+    const list = field?.element;
+    if (field && list instanceof HTMLSelectElement && !field.blocked && [...list.options].some((o) => o.value === "" && !o.disabled)) {
+      return { type: "fill", target: field.label, run: () => {
+        flash(list);
+        list.value = "";
+        for (const type of ["input", "change"]) list.dispatchEvent(new Event(type, { bubbles: true }));
+        return done(`Cleared ${field.label}`);
+      } };
+    }
+    return field && this.#set(field, "");
+  }
+
+  #mine(element: Editable): { value?: string } {
+    const value = read(element);
+    return value.trim() !== "" && this.#written.get(element) === value ? { value: value.slice(0, 500) } : {};
+  }
+
+  /** The field in use. What is in it is only given when voice wrote it, never what was typed by hand. */
+  inUse(): { field: string; value?: string; waiting?: boolean } | undefined {
+    const waiting = this.#waiting && performance.now() < this.#waiting.until && this.#waiting.field.element.isConnected ? this.#waiting.field : undefined;
+    const field = waiting ?? this.#currentField();
+    if (!field || field.blocked) return undefined;
+    return { field: field.label.slice(0, 80), ...this.#mine(field.element), ...(waiting && { waiting: true }) };
+  }
+
+  /** The fields voice can fill, without what is in them. */
+  describe(values = false): AssistRequest["fields"] {
+    return pageFields(this.own).filter((f) => !f.blocked).slice(0, 60).map(({ element, label }) => {
+      const options = element instanceof HTMLSelectElement ? optionsOf(element).map((o) => o.label) : isChoice(element) ? choicesIn(element).map(nameOf) : [];
+      const kind = options.length || isCombo(element) ? "choice" : isDateGroup(element) ? "date" : typeOf(element) === "textarea" ? "text" : typeOf(element);
+      return { name: label.slice(0, 80), kind, ...(options.length && { options: options.slice(0, 20) }), ...(values && this.#mine(element)) };
+    });
+  }
+
+  /** The field that was named a moment ago gets these words. */
+  answer(text: string): FormStep | undefined {
+    const waiting = this.#waiting;
+    if (!waiting || performance.now() > waiting.until || !waiting.field.element.isConnected || /^(?:please|ok|okay|um|uh)[.?!]?$/i.test(text.trim())) return undefined;
+    // In a message, "remove the old tiles" can be the text itself.
+    if (ORDERS.test(text.trim()) && !isMultiline(waiting.field.element)) return undefined;
+    return this.#put(waiting.field, text.trim().replace(/[.?!,]+$/, ""));
+  }
+
+  /** The next words are for this field. */
+  expect(element: Editable): Result {
+    return this.#focus(fieldOf(element)).run();
+  }
+
+  /** Any other command ends the wait. */
+  forget(): void {
+    this.#waiting = undefined;
+  }
+
+  #part({ fields, value }: Part<Field>): FormStep {
+    const step = (field: Field) => (value ? this.#put(field, value) : field.blocked ? this.#blocked(field) : this.#focus(field));
+    // Never offer a choice that would show or keep a spoken password.
+    return fields.length > 1 ? (fields.some((f) => f.blocked) ? this.#blocked(fields.find((f) => f.blocked)!) : this.#which(fields, step)) : step(fields[0]!);
+  }
+
+  #put(field: Field, value: string): FormStep {
+    const { element, label, blocked } = field;
+    if (blocked) return this.#blocked(field);
+    const dropped = /^(?:remove|delete|erase) (?:the )?(?:word )?(.+)$/i.exec(value)?.[1];
+    const at = dropped && "value" in element ? read(element).toLowerCase().indexOf(dropped.toLowerCase()) : -1;
+    if (dropped && at >= 0) return this.#put(field, `${read(element).slice(0, at)}${read(element).slice(at + dropped.length)}`.replace(/\s+/g, " ").trim() || " ");
+    if (element instanceof HTMLInputElement && element === findSearchBox()) {
+      return { type: "search", target: value.trim(), run: () => { flash(element); this.#current = element; submitSearch(element, value.trim()); return done(`Searching for ${value}`); } };
+    }
+    return this.#set(field, value, isMultiline(element));
+  }
+
+  /** One sentence for several fields. Dropdowns take a moment, so go one by one. */
+  #several(steps: FormStep[]): FormStep {
+    return {
+      type: "fill", target: steps.map((s) => s.target).filter(Boolean).join(", "),
+      run: () => {
+        const later = (async (): Promise<Result> => {
+          const ends: Result[] = [];
+          for (const step of steps) {
+            const result = step.run();
+            ends.push(result.later ? await result.later : result);
+          }
+          const problem = ends.find((r) => r.status === "choices") ?? ends.find((r) => r.status !== "done");
+          return problem ? { ...problem, notice: true } : done(ends.map((r) => r.message).join(", ").slice(0, 200));
+        })();
+        return { ...done(`Filling in ${steps.length} fields`), later };
+      },
+    };
   }
 
   #currentField(): Field | undefined {
@@ -105,58 +252,114 @@ export class Forms {
       const step = (field: Field) => this.#set(field, value, !replace && isMultiline(field.element));
       return best.fields.length > 1 ? this.#which(best.fields, step) : step(best.fields[0]!);
     }
+    // "Type first name John" names a field. In a message, only a clear name counts, since any word can be text.
+    const guessed = whole || replace ? this.guess(`${replace ? "set" : "type"} ${whole ?? pairs[0]?.field ?? ""}`, true) : undefined;
+    if (guessed && whole && !(current && isMultiline(current.element))) return guessed;
     if (whole && current && !/ (?:field|box|input)$/i.test(whole)) return this.#set(current, whole, true);
     if (!sure) return undefined;
+    // "Type hello" needs no name when there is only one place to type.
+    const places = fields.filter((f) => !(f.element instanceof HTMLSelectElement) && !isDateGroup(f.element) && !isChoice(f.element) && (!isCombo(f.element) || f.element instanceof HTMLInputElement));
+    if (whole && !pairs.length && places.length === 1) return this.#set(places[0]!, whole, true);
     const name = pairs.at(-1)?.field;
     return name && !current ? { type: "none", run: () => none(`I can't find a field called "${name}"`) } : this.#noField();
   }
 
-  #set(field: Field, spoken: string, add = false): FormStep {
+  #set(field: Field, said: string, add = false, part = false): FormStep {
     const { element, label } = field;
     if (field.blocked) return this.#blocked(field);
+    const words = withoutName(said, field.names);
+    const spoken = (typeOf(element) === "text" && spelled(words)) || words;
+    if (/^(?:my|the) (?:first |last |full )?name$/i.test(spoken)) return { type: "none", target: label, run: () => ({ ...none(`Say the name too, such as: ${label.replace(/\W+$/, "").toLowerCase()} John`), notice: true }) };
     if (element instanceof HTMLSelectElement) return spoken ? this.#pick(optionsOf(element), spoken, label) : { type: "none", target: label, run: () => none(`Say what to choose for ${label}`) };
+    if (isCombo(element) && spoken) return this.#pickDrawn(field, spoken);
+    if (isChoice(element)) {
+      const options = choicesIn(element).map((e): Toggle => ({ element: e, label: nameOf(e), names: [nameOf(e)] }));
+      const { items: [option] } = named(options, spoken);
+      const press = ({ element: button, label: name }: Toggle): Result => { flash(button); pressMouse(button); return done(`${label}: ${name}`); };
+      return { type: "choose", target: label, run: () => (option ? press(option) : { status: "choices", message: `Which ${label}?`, choices: options.slice(0, 4).map((o) => ({ label: o.label, run: () => press(o) })) }) };
+    }
+    if (isDateGroup(element)) {
+      const date = toFieldValue("date", spoken);
+      return { type: "fill", target: label, run: () => {
+        flash(element);
+        return date && writeDate(element, date) ? done(`${label}: ${date}`) : none(`"${spoken}" does not fit ${label}`);
+      } };
+    }
     const type = typeOf(element);
     // Only words can be added to. Adding to an email address or a date would break it.
     const before = read(element);
     const adding = add && before.trim() !== "" && ["text", "search", "textarea"].includes(type);
     // Many sites use a plain text field for an email address.
-    const email = type === "text" && /\be-?mail\b/i.test(field.names.join(" ")) ? toFieldValue("email", spoken) : undefined;
-    const value = spoken === "" ? "" : email ?? toFieldValue(type, spoken);
+    const called = field.names.join(" ");
+    const email = type === "text" && /\be-?mail\b/i.test(called) ? toFieldValue("email", spoken) : undefined;
+    const phone = type === "text" && /\b(?:phone|mobile|contact) (?:number|no)\b/i.test(called) ? toFieldValue("tel", spoken) : undefined;
+    // Speech services often write a name without its capitals.
+    const person = type === "text" && /\b(?:first|last|middle|full) name\b/i.test(called) && spoken === spoken.toLowerCase() ? spoken.replace(/(?<![\p{L}\p{M}'])\p{L}/gu, (c) => c.toUpperCase()) : undefined;
+    const birth = type === "date" && /birth|\bdob\b/i.test(called);
+    // Without a year, a date means the next one coming, which is never someone's birthday.
+    const value = spoken === "" ? "" : birth && !/\d{4}|\d{2} \d{2}$|\b(?:nineteen|twenty|thousand)\b/i.test(spoken) ? undefined : email ?? phone ?? person ?? toFieldValue(type, spoken);
+    if (value === undefined) {
+      const hint = type === "date" ? ". Say it like: 5 March 1990" : "";
+      return { type: "none", target: label, run: () => { flash(element); return { ...none(`"${spoken}" does not fit ${label}${hint}`), notice: true }; } };
+    }
     return {
       type: "fill", target: label,
       run: () => {
-        if (value === undefined) return none(`"${spoken}" does not fit ${label}`);
         const next = adding ? `${before.replace(/\s+$/, "")} ${value}` : value;
         flash(element);
         const accepted = write(element, next);
         this.#current = element;
         this.#undo = { element, label, before, after: read(element) };
+        // Changing part of what someone typed does not make the rest ours.
+        if (!adding && !part || before.trim() === "" || this.#written.get(element) === before) this.#written.set(element, read(element));
         if (!accepted) return none(`${label} did not accept "${spoken}"`);
         return done(value === "" ? `Cleared ${label}` : `${label}: ${read(element)}`.slice(0, 120));
       },
     };
   }
 
-  #blocked({ element, label }: Field): FormStep {
+  /** A dropdown the site draws itself has to open first, so the outcome comes later. */
+  #pickDrawn(field: Field, spoken: string): FormStep {
+    const { element, label } = field;
+    return {
+      type: "choose", target: label,
+      run: () => {
+        flash(element);
+        this.#current = element;
+        const later = pickFrom(element, spoken).then(({ picked, offered, free }): Result => {
+          if (picked !== undefined) return done(`${label}: ${picked}`.slice(0, 120));
+          if (free) return done(`${label}: ${spoken}`.slice(0, 120));
+          if (!offered.length) return none(`${label} has no "${spoken}"`);
+          return { status: "choices", message: `Which ${label}?`, choices: offered.slice(0, 4).map((option) => ({ label: option, run: () => this.#pickDrawn(field, option).run() })) };
+        });
+        return { ...done(`Choosing ${spoken}`), later };
+      },
+    };
+  }
+
+  #blocked(field: Field): FormStep {
+    const { element, label } = field;
     return {
       type: "blocked", target: label,
       run: () => {
         flash(element);
         element.focus();
+        // Someone may still say it after a pause: that is refused too, and kept out of the log.
+        this.#waiting = { field, until: performance.now() + WAIT };
         return { ...none(`For your safety, fill in ${label} by hand`), notice: true };
       },
     };
   }
 
   #choose({ pairs, value }: Extract<Input, { kind: "choose" }>): FormStep | undefined {
-    const selects = pageFields(this.own).filter((f) => f.element instanceof HTMLSelectElement);
+    const selects = pageFields(this.own).filter((f) => f.element instanceof HTMLSelectElement || isCombo(f.element) || isChoice(f.element));
     for (const pair of pairs) {
       const { items } = named(selects, pair.field);
       if (items.length > 1) return this.#which(items, (field) => this.#set(field, pair.value));
       if (items[0]) return this.#set(items[0], pair.value);
     }
     // "Choose India" without naming the field: only when exactly one dropdown offers it.
-    const { items } = named(selects.filter((f) => !f.blocked).flatMap((f) => optionsOf(f.element as HTMLSelectElement)), value, 0.9);
+    const { items } = named(selects.filter((f) => !f.blocked && f.element instanceof HTMLSelectElement).flatMap((f) => optionsOf(f.element as HTMLSelectElement)), value, 0.9);
     return items.length === 1 ? this.#select(items[0]!) : undefined;
   }
 
@@ -206,7 +409,7 @@ export class Forms {
   }
 
   #focus({ element, label }: Field): FormStep {
-    return { type: "field", target: label, run: () => { flash(element); element.focus(); this.#current = element; return done(label); } };
+    return { type: "field", target: label, run: () => { flash(element); element.focus(); this.#current = element; this.#waiting = { field: fieldOf(element), until: performance.now() + WAIT }; return done(label); } };
   }
 
   #move(by: 1 | -1): FormStep {
@@ -280,6 +483,3 @@ export class Forms {
     }
   }
 }
-
-/** Designers often hide the real checkbox and draw their own, so its label being visible is enough. */
-const usable = (e: HTMLElement) => isVisible(e) || (e instanceof HTMLInputElement && [...(e.labels ?? [])].some(isVisible));

@@ -4,8 +4,8 @@ Voice control for any website. Add one script, and visitors can say "open pricin
 
 - **Works with any stack.** It runs on the finished page, so the site can be built with any language or framework.
 - **Learns the site by itself.** A scan reads the routes from the source code, or crawls the running site.
-- **No AI model needed.** Commands are matched in the browser, with no cost per command.
-- **Small.** About 18 KB compressed.
+- **No AI model needed.** Commands are matched in the browser, with no cost per command. You can add one as a [fallback](#get-help-from-your-server).
+- **Small.** About 30 KB compressed.
 - **Careful.** It never fills in passwords or payment details, and asks before risky actions.
 
 > **Status: early development.** It is not on npm yet, so use it from this repository.
@@ -107,8 +107,9 @@ What was said is never shown. A small bubble opens only when the visitor has to 
 | Open a page | "open pricing", "show product 42" |
 | Click | "click monthly", "add the lantern to my cart" |
 | Move around | "scroll down", "go back", "go to the top" |
-| Search | "search for red shoes" |
-| Type | "type John in the name field", or "type hello" for the field in use |
+| Search | "search for red shoes". On a list of projects, "search for project Riverside" looks for "Riverside" |
+| Type | "in first name add John", "first name is John", "type John in the name field", or "type hello" for the field in use |
+| Fill in several | "first name John last name Smith role user" |
 | Replace or clear | "set city to Pune", "clear the city field" |
 | Fix a mistake | "undo that" |
 | Choose | "choose India as the country", "select family" |
@@ -136,6 +137,84 @@ Setup, and how misheard words are fixed: [docs/SPEECH.md](docs/SPEECH.md). Deepg
 - **Off limits:** `data-voice-off` stops voice from clicking or filling in anything inside that element.
 - **Place and size:** set `--webdive-top` (16px), `--webdive-left` (50%, the middle of the logo) and `--webdive-size` (52px) on `webdive-voice` in the site's CSS. `--webdive-color` changes the bubble's highlights.
 - **Code:** `webdive.run("open pricing")` runs a command from a script. `webdive.log` holds the latest 50 commands and how each was understood.
+
+## Get help from your server
+
+Off by default. For sentences the rules don't understand, WebDive can ask an address on your own site, which can look up names or ask a language model:
+
+```html
+<script src="/webdive.js" data-assist="/api/voice-assist" defer></script>
+```
+
+Or set a function, for example to use your app's own request code: `webdive.assist = async (request) => answer` (after the `webdive:ready` event).
+
+### Let a language model go first
+
+By default the rules go first, and your server is asked about the rest. Add `data-assist-first` to turn that around:
+
+```html
+<script src="/webdive.js" data-assist="/api/voice-assist" data-assist-first data-assist-audio defer></script>
+```
+
+- **Still done at once, without asking:** yes and no, scroll, back, undo, naming a field, and the exact name of a page or button.
+- **Everything else** goes to your server first. This handles sentences such as "remove the and", "no, not Ann but Anne" and "swap the first and last name". When it fails, answer `{ "failed": true }` and the rules take over.
+- **`data-assist-audio`** also sends the sentence as `audio`: up to 15 seconds of WAV in base64. Browsers often write ordinary words where a name was said, and a model that hears the sound can do better. Host `webdive-cloud.js` next to `webdive.js`. It is not used on phones, where only one listener can use the microphone.
+- `cards` are choices drawn as cards with a title and a description, in the order of the page, so that "the second option" has a meaning. Lists of more than 8 are left out.
+- `current` is the field in use, and values that voice wrote are included. Values typed by hand are not.
+- `page` also has the pop-up in front (`dialog`), the open `tab` and the `step` of a wizard, when the page marks them for screen readers.
+- `pagesAbout` says what pages are for, by name. It comes from `description` in the site map, one short sentence per page. With it, "where do I see who opened my emails" can find a page called Email Stats.
+- Several sentences can be said in a row. They are done in order.
+
+A language model takes seconds, not milliseconds, and costs money per sentence.
+
+### Tasks over several pages
+
+"Add a new user called Asha" may start on a page without that form. Answer with the steps that lead there and `more: true`:
+
+```json
+{ "steps": [{ "do": "open", "path": "/users", "label": "Users" }], "more": true }
+```
+
+WebDive does them, waits for the page, and asks again with the new page and `task: { done: ["open Users"], round: 1 }`. Leave `more` out with the last steps, or answer without steps when nothing is left. It stops after 6 rounds, or when someone says "stop". Change pages with your own router for this, because a full page load ends the task.
+
+After a button is pressed, errors the page shows with `role="alert"` or `aria-invalid` are told to the visitor and sent as `page.problems`.
+
+How it all fits together, and why: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+### What it remembers
+
+`before` is a sliding window of the latest commands, so that "do the same for last name", "again" and "no, the other one" have a meaning. Each has what was said, what was done and how long ago. It keeps at most 10 commands, from the last 5 minutes, up to 2,000 characters. The oldest go first.
+
+It survives a page load, in this tab's session storage. Passwords, values typed by hand and talk that was not a command are left out. When someone signs out, call `webdive.memory.clear()`.
+
+### What it gets and answers
+
+**It gets** the sentence (`text`, `alsoHeard`), the `page`, the names of `fields`, `buttons` and `pages`, and the last commands (`before`). After a search on a list page it gets `search: { query, kind }` instead, so that the server can correct the spelling of a name.
+
+**It answers** with JSON. All keys are optional, and `{}` means "I don't know":
+
+```json
+{
+  "steps": [
+    { "do": "fill", "field": "First name", "value": "Asha" },
+    { "do": "replace", "field": "Notes", "from": "and and", "to": "and" },
+    { "do": "clear", "field": "Phone" },
+    { "do": "click", "name": "Next" },
+    { "do": "open", "name": "Settings" },
+    { "do": "open", "path": "/orders/7", "label": "Order 7" },
+    { "do": "search", "value": "Riverside" }
+  ],
+  "choices": [{ "label": "Riverside North", "path": "/places/1" }],
+  "say": "Which day?",
+  "heard": "what was really said, for the log"
+}
+```
+
+- Steps are checked against the page. Other steps, other sites and secret fields are refused.
+- Deleting asks first. So does a button such as Send or Save, unless the visitor said that word.
+- Values typed by hand are not sent, and secret fields are left out. Sentences in which the browser hears a password, PIN, code or card number stay there. It can mishear one, so tell visitors not to say secrets aloud. The latest commands are sent, and they can include what someone just said into a form.
+- An answer that takes over 10 seconds is ignored. Without `data-assist-first`, so is one that comes after the next command.
+- Your server must check who is asking and limit how often. Keep the model's key there. If it passes sentences to another company, tell your visitors.
 
 ## Find out why something went wrong
 

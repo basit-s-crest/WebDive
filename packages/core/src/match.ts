@@ -4,6 +4,8 @@ import { soundOf } from "./sound.js";
 export type Command = "back" | "forward" | "reload" | "up" | "down" | "top" | "bottom" | "stop" | "help";
 
 export interface Candidate<T = unknown> {
+  /** Where it is, such as the row of a table. It only counts together with its own name: "Riverside" is not "Edit Riverside". */
+  within?: string;
   /** Candidates with the same key lead to the same place, so they never compete. */
   key: string;
   kind: "route" | "element";
@@ -44,11 +46,13 @@ const COMMANDS: [Command, RegExp][] = [
   ["stop", /^(stop|stop listening|be quiet|turn off|go to sleep)$/],
   ["help", /^(help|help me|what can (i|you) (say|do))$/],
 ];
-const POLITE = /^(?:(?:ok|okay|hey|hi|please|now|just|and|so|um|uh|can you|could you|would you|will you|i want to|i would like to|i'd like to|i need to|let's|lets|let us) )+/;
+const POLITE = /^(?:(?:ok|okay|hey|hi|please|now|just|only|and|so|um|uh|can you|could you|would you|will you|i want to|i would like to|i'd like to|i need to|let's|lets|let us) )+/;
 const GO = /^(?:go (?:over |back )?(?:to|on)|open(?: up)?|navigate to|take me (?:back )?to|bring me to|bring up|show(?: me)?|visit|view|see|jump to|head to|switch to|get me to|where is|where are|i want|find|read) /;
 const HOME = /^(?:go|take me|bring me|get me)(?: back)? home$/;
 const PRESS = /^(?:click(?: on)?|press(?: on)?|tap(?: on)?|select|choose|hit|push|toggle) /;
 const SEARCH = /^(?:search(?: for)?|look for|look up|find(?: me)?) (?:an? )?(.+)$/;
+/** Words that nearly always mean a button. "Click close" must not open a page called "Calls". */
+const BUTTON = /^(?:close|cancel|save|apply|done|next|previous|add|edit|delete|remove|send|submit|more|menu|filter|filters|clear|reset|continue|confirm)$/;
 const FILLER = new Set(["the", "a", "an", "my", "your", "our", "this", "that", "to", "on", "of", "for", "page", "section", "screen", "tab", "button", "link", "number", "no", "us", "me"]);
 
 const SMALL = "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split(" ");
@@ -252,12 +256,15 @@ function decide(text: string, candidates: Candidate[], numbered: NumberedPage[],
   const best = new Map<string, { candidate: Candidate; score: number }>();
   for (const candidate of pool) {
     const names = candidate.names.map(words);
+    const own = candidate.within ? words(candidate.names[0]!) : [];
+    if (own.some((word) => wanted.some((w) => similarity([w], [word]) >= SURE))) names.push(words(`${candidate.names[0]} ${candidate.within}`));
     let score = Math.max(0, ...names.map((name) => similarity(wanted, name)));
     // "Click increase quantity" is enough for "Increase quantity of Earl Grey Tea", unless another name starts the same.
     if (press && candidate.kind === "element" && wanted.length > 1 && names.some((name) => wanted.every((word, i) => name[i] === word))) score = Math.max(score, SURE);
     // "Open" suggests a page and "click" something on this page. This only settles ties.
     if (whole !== wanted && names.some((name) => similarity(whole, name) === 1)) score = 1 + CLEAR_LEAD;
     else if ((go && candidate.kind === "element") || (press && candidate.kind === "route")) score -= CLEAR_LEAD;
+    if (press && candidate.kind === "route" && score < 0.9 && BUTTON.test(reasoning.words)) score = 0;
     const before = best.get(candidate.key);
     if (!before || score > before.score) best.set(candidate.key, { candidate, score });
   }
