@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { slugify, type Action, type Manifest, type Route, type RouteParam } from "@webdive/manifest";
+import { distinct } from "./features.js";
 import type { Page, PageLink } from "./page.js";
 import type { CodeRoute } from "./source.js";
 
@@ -93,6 +94,8 @@ function siteName(titles: string[]): string | undefined {
 export interface CodeInfo {
   routes: CodeRoute[];
   links: PageLink[];
+  /** What each page offers, by address. */
+  features?: Map<string, string[]>;
 }
 
 /** Combine pages that were read with routes from the code. The code decides which routes exist. */
@@ -134,6 +137,13 @@ export function buildManifest(pages: Page[], source: Source, code: CodeInfo = { 
     }
   }
 
+  const seen = new Map<string, string[]>();
+  for (const page of pages) {
+    const { path } = grouped.get(page.path)!;
+    seen.set(path, [...(seen.get(path) ?? []), ...page.actions.filter((a) => a.kind === "button").map((a) => a.label)]);
+  }
+  const offered = distinct(seen);
+
   const routeIds = new Set<string>();
   const routes = new Map<string, Route>();
   for (const page of sorted) {
@@ -163,7 +173,7 @@ export function buildManifest(pages: Page[], source: Source, code: CodeInfo = { 
     const synonyms = names
       .filter((name, i) => name && !same(name, title) && names.findIndex((n) => same(n, name)) === i)
       .slice(0, MAX_SYNONYMS);
-    routes.set(path, { id, path, title, synonyms, params, source: codePaths.has(path) ? "code" : source, locked: [] });
+    routes.set(path, { id, path, title, synonyms, params, features: [...new Set([...(code.features?.get(path) ?? []), ...(offered.get(path) ?? [])])], source: codePaths.has(path) ? "code" : source, locked: [] });
   }
 
   const found = new Map<string, Action & { on: Set<string> }>();

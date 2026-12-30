@@ -1,10 +1,11 @@
 import type { Manifest, Route } from "@webdive/manifest";
 import { isDestructiveLabel, isUnsafePath } from "@webdive/manifest/safety";
-import { clickableText, findLink, findSearchBox, flash, hold, ignore, isVisible, onScreenFirst, problems, settled, whereabouts, pageCards, pageElements, press, submitSearch, trimPath, type PageElement } from "./dom.js";
+import { clickableText, findLink, findSearchBox, flash, hold, ignore, isVisible, onScreenFirst, problems, settled, whereabouts, pageCards, pageElements, press, submitSearch, trimPath, type PageElement, closeList, openDropdown } from "./dom.js";
 import { match, normalize, targetOf, type Candidate, type Command, type NumberedPage, type Reasoning, similarity, words } from "./match.js";
 import { Forms, type FormStep } from "./forms.js";
 import { listOf, searchWords } from "./phrases.js";
 import { Memory } from "./memory.js";
+import { planFor } from "./plan.js";
 import { FINISHES, inWords, mayAsk, readAnswer, type Ear, type Assist, type AssistAnswer, type AssistRequest, type AssistStep } from "./assist.js";
 import { fieldOf } from "./fields.js";
 import { Speech, type Listener, type ListenerFactory, type Sense } from "./speech.js";
@@ -82,6 +83,8 @@ interface Decision {
   text: string;
   understood: Omit<LogEntry["understood"], "text">;
   run: () => Result;
+  /** Clear enough to do without asking the server. */
+  sure?: boolean;
 }
 
 const LOG_SIZE = 50;
@@ -259,7 +262,7 @@ export class Engine {
 
   /** With `assistFirst`, the server decides and the rules only stand by. */
   #first(decision: Decision, versions: string[], long = 0): Decision {
-    const { understood: { type, target, considered }, run } = decision;
+    const { understood: { type, target, considered }, run, sure } = decision;
     if (!this.assist || !this.assistFirst || this.#pending) return decision;
     const text = versions[0] ?? decision.text;
     if (this.#waiting.length && NO.test(normalize(text))) {
@@ -267,7 +270,7 @@ export class Engine {
       return { text, understood: { type: "no", target: "what was being done" }, run: () => { this.#epoch++; return { status: "done", message: stopped > 1 ? "Okay, stopped all of it" : "Okay, stopped" }; } };
     }
     const exact = (type === "page" || type === "element") && (considered?.[0]?.score ?? 0) >= 0.97;
-    if (INSTANT.has(type) || exact) {
+    if (INSTANT.has(type) || exact || sure) {
       // "Cancel" and leaving the page end what is still being worked out.
       if (type === "no" || type === "undo" || exact || target === "back") this.#epoch++;
       return decision;
@@ -291,6 +294,8 @@ export class Engine {
             this.#alone = true;
             try { return run(); } finally { this.#alone = false; }
           }
+          // The server is not told the names in rows, so it can miss a box that the rules did find.
+          if (type === "check" && !answer.steps.length && !answer.choices.length && !answer.say) return run();
           const nothing: Result = { status: "none", message: `I can't find "${answer.heard ?? text}" here`, assisted: true };
           return { ...(await this.#follow(answer, answer.heard ?? text, () => epoch === this.#epoch, nothing)), ...(answer.heard && { heard: answer.heard }) };
         }).finally(() => this.#waiting.splice(this.#waiting.indexOf(text), 1));
@@ -309,16 +314,16 @@ export class Engine {
     return this.#perform(heard, { text, ...understood }, run, milliseconds);
   }
 
-  #perform(heard: string[], understood: LogEntry["understood"], run: () => Result, milliseconds: number): Result {
+  #perform(heard: string[], understood: LogEntry["understood"], run: () => Result, milliseconds: number, ended = false): Result {
     const page = location.pathname;
-    if (understood.type !== "none") this.#forms.forget(); // Naming a field sets it again.
+    if (understood.type !== "none" && !ended) this.#forms.forget(); // Naming a field sets it again.
     const result = run();
     if (result.heard) understood = { ...understood, text: result.heard };
     if (result.assisted) understood = { ...understood, type: "assist" };
     if (understood.type !== "none" && result.status !== "none") this.#actedAt = performance.now();
     if (result.later) {
       const failed = (): Result => ({ status: "none", message: "That did not work" });
-      void result.later.catch(failed).then((end) => this.#perform(heard, understood, () => end, milliseconds));
+      void result.later.catch(failed).then((end) => this.#perform(heard, understood, () => end, milliseconds, true));
       return this.#report(result); // Logged once, when it has ended.
     }
     if (result.choices || understood.type !== "none") this.#offered = result.choices ?? [];
@@ -372,6 +377,10 @@ export class Engine {
     const { candidates, numbered } = this.#candidates();
     const canSearch = findSearchBox() !== undefined;
     let found = match(text, candidates, numbered, canSearch);
+    if (found.type !== "command" && (found.type !== "one" || (found.considered[0]?.score ?? 0) < 0.97)) {
+      const list = this.#forms.maybeList(text);
+      if (list) return this.#step(list, text);
+    }
     if (found.type === "none" || found.type === "choices") {
       // No button or page fits well, so it may be about a field. Then look at rows and cards too: reading all text is slower.
       const field = this.#forms.guess(text);
@@ -433,8 +442,9 @@ export class Engine {
     return found && { understood: { type: "chosen", target: found.label }, run: found.value as () => Result };
   }
 
-  #step({ type, target, run, ask }: FormStep, text: string): Omit<Decision, "text"> {
+  #step({ type, target, run, ask, sure }: FormStep, text: string): Omit<Decision, "text"> {
     return {
+      ...(sure && { sure }),
       understood: { type, ...(target && { target }) },
       run: () => {
         const result = this.#ask(ask ?? "", ask !== undefined, run);
@@ -458,21 +468,27 @@ export class Engine {
       // Rows can hold people's names, so only send what repeats, such as "Edit".
       const elements = onScreenFirst(pageElements(this.#options.own));
       const counts = new Map<string, number>();
+      // The options of an open list can be people, and what may be told is already with its field.
+      const listed = openDropdown() !== undefined;
+      const fields = this.#forms.describe(this.assistFirst);
+      const boxes = new Set(fields.filter((f) => f.kind === "checkbox").map((f) => f.name));
       for (const { label } of elements) counts.set(label, (counts.get(label) ?? 0) + 1);
-      const buttons = elements.filter((e) => !e.element.closest("tr, [role=row], [role=listitem], li") || counts.get(e.label)! > 1 || e.element.closest("nav, [role=menu], [role=tablist], [role=dialog]")).map((e) => e.label.slice(0, 80));
+      const buttons = elements.filter((e) => !(listed && e.element.closest("[role=listbox]"))).filter((e) => !e.element.closest("tr, [role=row], [role=listitem], li") || counts.get(e.label)! > 1 || e.element.closest("nav, [role=menu], [role=tablist]")).filter((e) => !boxes.has(e.label)).map((e) => e.label.slice(0, 80));
       const now = Date.now();
       const cards = pageCards(this.#options.own);
       const wrong = problems(this.#options.own);
-      const pages = (this.#options.manifest?.routes ?? []).filter((r) => !r.params.length).slice(0, 150);
+      const turns = this.memory.turns;
+      const { about, fits, pagesAbout, pages, alike } = planFor(this.#options.manifest?.routes ?? [], this.#here(), text, turns.map((t) => this.#here(t.page)), [...new Set(buttons)].slice(0, 80));
       return {
         text, alsoHeard: this.#versions.filter((v) => v !== text).slice(0, 2),
-        page: { path: location.pathname, title: (document.querySelector("h1")?.textContent ?? document.title).trim().slice(0, 80), ...whereabouts(this.#options.own), ...(wrong.length && { problems: wrong }) },
-        fields: this.#forms.describe(this.assistFirst), buttons: [...new Set(buttons)].slice(0, 80),
+        page: { path: location.pathname, title: (document.querySelector("h1")?.textContent ?? document.title).trim().slice(0, 80), ...(about && { about }), ...(fits && { fits }), ...whereabouts(this.#options.own), ...(wrong.length && { problems: wrong }) },
+        fields, buttons: [...new Set(buttons)].slice(0, 80),
         // Long lists of cards are records, not choices.
         ...(cards.length > 1 && cards.length <= 8 && { cards: cards.map((c) => ({ name: c.label, about: c.about! })) }),
-        pages: pages.map((r) => r.title),
-        ...(pages.some((r) => r.description) && { pagesAbout: Object.fromEntries(pages.filter((r) => r.description).map((r) => [r.title, r.description!.slice(0, 200)])) }),
-        before: this.memory.turns.map(({ said, did, page, time }) => ({ said, did, ...(page !== location.pathname && { page }), secondsAgo: Math.round((now - time) / 1000) })),
+        pages,
+        ...(Object.keys(pagesAbout).length && { pagesAbout }),
+        ...(alike && { alike }),
+        before: turns.map(({ said, did, page, time }) => ({ said, did, ...(page !== location.pathname && { page }), secondsAgo: Math.round((now - time) / 1000) })),
       };
     });
   }
@@ -579,6 +595,8 @@ export class Engine {
       if (!run) return last ? { status: "none", message: `${messages.join(", ")}. I can't find "${"field" in step ? step.field : "name" in step ? step.name : ""}"`, notice: true, assisted: true, did } : otherwise;
       const result = run();
       last = result.later ? await result.later : result;
+      // The next step must see what this one changed.
+      if (!result.later && step !== steps.at(-1)) await new Promise((go) => setTimeout(go, 30));
       if (!wanted()) return dropped;
       if (last.status !== "done") return { ...last, assisted: true, did };
       messages.push(last.message);
@@ -602,6 +620,11 @@ export class Engine {
         case "click": {
           const buttons = pageElements(this.#options.own);
           const known = new Set(buttons.map((b) => b.element));
+          // A dropdown that is named without a choice: show what it has.
+          const box = this.#forms.box(step.name, text);
+          if (box) return box.run;
+          const list = buttons.some((b) => b.label === step.name && !b.element.matches("[role=combobox], [aria-haspopup=listbox]")) ? undefined : this.#forms.list(step.name);
+          if (list) return list.run;
           const found = match(`click ${step.name}`, this.#toCandidates([...buttons, ...pageCards(this.#options.own).filter((c) => !known.has(c.element))], "element"));
           if (found.type !== "one") return undefined;
           const { label, value } = found.candidate;
@@ -662,6 +685,12 @@ export class Engine {
     });
   }
 
+  /** An address as the site map writes it. */
+  #here(path = location.pathname): string {
+    const base = this.#base;
+    return trimPath(base && path.startsWith(`${base}/`) ? path.slice(base.length) : path);
+  }
+
   get #base(): string {
     return (this.#options.base ?? "").replace(/\/+$/, "");
   }
@@ -673,6 +702,7 @@ export class Engine {
   }
 
   #go(path: string, label: string): Result {
+    closeList();
     const address = this.#base + path;
     if (trimPath(address) === trimPath(location.pathname)) return { status: "done", message: `You're already on ${label}` };
     if (this.#options.navigate) this.#options.navigate(path);
@@ -689,6 +719,7 @@ export class Engine {
 
   #click({ element }: PageElement, label: string): Result {
     if (!element.isConnected) return { status: "none", message: `${label} is no longer on the page` };
+    closeList(element);
     flash(element);
     press(element);
     return element instanceof HTMLAnchorElement ? { status: "done", message: `Opening ${label}`, effect: "go" } : { status: "done", message: label, effect: "press" };

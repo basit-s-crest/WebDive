@@ -2,6 +2,7 @@ import { matchesGlob } from "node:path";
 import type { Manifest } from "@webdive/manifest";
 import { buildManifest, type CodeInfo } from "./build.js";
 import { crawl, fetchLoader, type CollectedPages } from "./crawl.js";
+import { withoutPageNames } from "./features.js";
 import { readHtmlFolder } from "./files.js";
 import { mergeManifest } from "./merge.js";
 import { hasSource, readSource } from "./source.js";
@@ -46,7 +47,7 @@ export async function scan(options: ScanOptions): Promise<ScanResult> {
   if (options.src && hasSource(options.src)) {
     const source = await readSource(options.src);
     checkpoint("1-routes-in-code", source.decisions);
-    checkpoint("2-names-in-code", { pages: source.routes, links: source.links });
+    checkpoint("2-names-in-code", { pages: source.routes, links: source.links, features: Object.fromEntries(source.features) });
     warnings.push(...source.warnings);
     if (source.routes.length) code = source;
     else if (!options.url && !dir) throw new Error("Found no page routes in the source code. Start the site and add --url with its address.");
@@ -67,7 +68,7 @@ export async function scan(options: ScanOptions): Promise<ScanResult> {
       : "This site renders with JavaScript. Add --render to find all its pages.");
   }
   const merged = mergeManifest(options.current, buildManifest(pages, options.url ? "crawl" : "files", code), complete);
-  const manifest = leaveOut(merged, options.exclude ?? []);
+  const manifest = leaveOut({ ...merged, routes: withoutPageNames(merged.routes) }, options.exclude ?? []);
   const internal = manifest.routes.filter((r) => r.source !== "manual" && /^\/(admin|internal|debug)(\/|$)/i.test(r.path));
   if (internal.length) {
     warnings.push(`The site map is public once the site ships, and it lists ${internal.map((r) => r.path).slice(0, 3).join(", ")}. To leave pages out, use --exclude "/admin/**".`);

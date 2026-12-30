@@ -8,7 +8,7 @@ export interface AssistRequest {
   alsoHeard: string[];
   /** Set when a search was just done here: the server may know the right spelling of the name. */
   search?: { query: string; kind: string };
-  page: { path: string; title: string; /** The pop-up in front, the open tab, the step of a wizard. */ dialog?: string; tab?: string; step?: string; /** What the page says is wrong. */ problems?: string[] };
+  page: { path: string; title: string; /** What this page is for and what it has, from the site map: also what is behind a menu or tab now. */ about?: string; /** Buttons here that fit the words at least as well as any other page does. Prefer them, unless another page was named. */ fits?: string[]; /** The pop-up in front, the open tab, the step of a wizard. */ dialog?: string; tab?: string; step?: string; /** What the page says is wrong. */ problems?: string[] };
   /** Set when an earlier answer had `more`: what was done for this sentence so far. The page is as it is now. */
   task?: { done: string[]; round: number };
   /** What was typed by hand is never sent, and secret fields are left out. */
@@ -20,9 +20,12 @@ export interface AssistRequest {
   buttons: string[];
   /** Choices drawn as cards, in the order of the page, so that "the second option" has a meaning. */
   cards?: { name: string; about: string }[];
+  /** All pages, the ones that fit the sentence first. */
   pages: string[];
-  /** What pages are for, by name, when the site map says so. */
+  /** What the pages that fit are for and what they have, by name, when the site map says so. When none fits: what all pages are for. */
   pagesAbout?: Record<string, string>;
+  /** Pages that fit the words equally well, and better than the open page and the rest. Then ask which one, unless the sentence settles it. */
+  alike?: string[];
   /** The latest commands, oldest first, so that "it", "again" and "the same for last name" have a meaning. */
   before: { said: string; did: string; /** Only when it was another page. */ page?: string; secondsAgo?: number }[];
 }
@@ -87,7 +90,7 @@ export function readAnswer(answer: unknown): AssistAnswer {
   };
 }
 
-const ACTION = /\b(?:open|show|take|go|bring|search|find|look|type|write|enter|add|put|insert|set|fill|change|update|click|press|tap|select|choose|pick|remove|delete|erase|clear|replace|correct|ask|create|make|new|edit|save|send|submit|filter|sort|turn|switch|enable|disable|close|cancel|start|use|again|repeat|same)\b/i;
+const ACTION = /\b(?:open|show|take|go|bring|search|find|look|type|write|enter|add|put|insert|set|fill|change|update|click|press|tap|select|choose|pick|tick|untick|uncheck|unselect|deselect|remove|delete|erase|clear|replace|correct|ask|create|make|new|edit|save|send|submit|filter|sort|turn|switch|enable|disable|close|cancel|start|use|again|repeat|same)\b/i;
 /** "Where do I see who opened my emails": a question that a page can answer. */
 const ASKING = /^(?:(?:please|ok|okay|and|so|hey) )*(?:where|which page|how (?:do|can|to)|who|i (?:want|need|would like)|let me|can i)\b/i;
 const CARD = /(?:\d[ -]?){13,}/;

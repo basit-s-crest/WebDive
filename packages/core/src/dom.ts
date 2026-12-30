@@ -87,7 +87,35 @@ const COMBO = "[role=combobox], [aria-haspopup=listbox]";
 const SEARCH_BOX = "input[type=search], [role=searchbox], [role=search] input:not([type=submit], [type=button], [type=hidden], [type=checkbox], [type=password])";
 
 export function isVisible(element: Element): boolean {
-  return element.checkVisibility({ visibilityProperty: true, opacityProperty: true }) && !around(element, "[inert], [aria-hidden=true]");
+  if (!element.checkVisibility({ visibilityProperty: true, opacityProperty: true })) return false;
+  const hidden = around(element, "[inert], [aria-hidden=true]");
+  // An open list can mark the page behind it as hidden, but people still see that page.
+  return !hidden || (hidden !== element && !hidden.matches("[inert]") && hidden.contains(openDropdown() ?? null));
+}
+
+const drawn = (e: Element) => e.checkVisibility({ visibilityProperty: true, opacityProperty: true });
+/** The lists that voice opened, for sites that do not say which dropdown is open. */
+const lists = new WeakMap<Element, Element>();
+export const belongs = (list: Element | null | undefined, dropdown: Element): void => void (list && lists.set(dropdown, list));
+export const isOpen = (dropdown: Element): boolean => {
+  const list = lists.get(dropdown);
+  return dropdown.ariaExpanded === "true" || (list !== undefined && list.isConnected && drawn(list));
+};
+
+/** The dropdown whose list is open now. */
+export const openDropdown = (): HTMLElement | undefined => once("open dropdown", () => {
+  if (!all("[role=listbox]").some(drawn)) return undefined;
+  return all<HTMLElement>(COMBO).filter(isOpen).at(-1);
+});
+
+/** Someone goes on with something else: an open list would be in the way. */
+export function closeList(next?: Element): void {
+  const open = openDropdown();
+  if (!open || open === next || next?.closest("[role=listbox]")) return;
+  // Escape could also close the pop-up around it, so only where leaving the field is not enough.
+  if (open instanceof HTMLInputElement) return open.blur();
+  const active = document.activeElement?.closest("[role=listbox]") ? document.activeElement : open;
+  for (const type of ["keydown", "keyup"]) active.dispatchEvent(new KeyboardEvent(type, { key: "Escape", code: "Escape", bubbles: true, cancelable: true }));
 }
 
 /** Designers often hide the real checkbox and draw their own, so its label being visible is enough. */

@@ -9,9 +9,13 @@ export type Input =
   /** `loose` pairs are a last resort: "in" is often heard as "and". `pairs` are all the ways to split the sentence. The page decides which one names a real field. */
   | { kind: "fill"; pairs: Pair[]; replace: boolean; loose?: Pair[]; whole?: string; sure: boolean }
   | { kind: "choose"; pairs: Pair[]; value: string }
-  | { kind: "check"; on: boolean; name: string }
+  /** `on` is undefined for "click", which changes it. Without `sure` it can also be about something else. */
+  | { kind: "check"; on: boolean | undefined; name: string; sure: boolean }
   | { kind: "clear"; field?: string }
   | { kind: "focus"; field: string }
+  /** Show what a dropdown has. Without `sure` it can also be about a page or a button. */
+  | { kind: "show"; field: string; sure: boolean }
+  | { kind: "close" }
   | { kind: "move"; by: 1 | -1 }
   | { kind: "key"; key: Key }
   | { kind: "submit" }
@@ -23,6 +27,41 @@ const KEYS: Record<string, Key> = {
 };
 const FIELD_WORD = / (?:field|box|bar|input|text box|textbox|text field)$/i;
 
+const ON = "tick|tic|thick|check(?: off)?|mark|enable|turn on|switch on";
+const UN = "untick|un tick|on tick|uncheck|un check|unselect|un select|deselect|de select|unmark|disable|turn off|switch off";
+const BOX = "check ?box(?:es)?|tick ?box(?:es)?|box(?:es)?|check ?mark|tick ?mark|tick|switch|toggle";
+/** "Tick hotel", "select the checkbox for Ann Lee", "uncheck all". */
+export function parseCheck(text: string): Extract<Input, { kind: "check" }> | undefined {
+  const said = withoutPoliteness(text.trim().replace(/[.?!,]+$/, ""));
+  const found = new RegExp(`^(?:(${ON})|(${UN})|(select|choose|pick)|(click(?: on)?|tap(?: on)?|press|toggle)|(?:remove|clear)(?= the (?:${BOX}) )) (.+)$`, "i").exec(said);
+  if (!found) return undefined;
+  const [, on, off, select, click, rest] = found as unknown as (string | undefined)[];
+  let name = rest!.replace(new RegExp(`^(?:on )?(?:the |a )?(?:${BOX}) (?:for|of|next to|beside|before|in front of|named|called|says|saying|with|on|from) (?:the )?`, "i"), "");
+  // "The first checkbox" needs its last word.
+  if (name === rest && !/\b(?:first|second|third|fourth|fifth|last|\d+(?:st|nd|rd|th)|all|every)\b/i.test(name)) name = name.replace(new RegExp(` (?:${BOX}|option|row)$`, "i"), "").replace(/^the (?=.+$)/i, (the) => (name.length < rest!.length ? "" : the));
+  const box = name !== rest;
+  return { kind: "check", on: on || select ? true : off ? false : click ? undefined : false, name: name.trim(), sure: Boolean(on || off || box || !(select || click)) };
+}
+
+const SHOW = "open(?: up)?|show(?: me)?|expand|view|see|display|click(?: on)?|tap(?: on)?|press|select|choose|pick|go to";
+const LIST = "drop ?down(?: list| menu| box)?|options|choices|select(?:ion)? (?:box|list)";
+const LISTS = [
+  new RegExp(`^(?:(?:${SHOW}|what are|which are) )?(?:all )?(?:the |my )?(?:${LIST}|list) (?:of|for|in|from|under) (?:the |my )?(.+)$`, "i"),
+  new RegExp(`^(?:(?:${SHOW}) )?(?:all )?(?:the |my )?(.+?) (?:${LIST})$`, "i"),
+];
+const MAYBE_LIST = new RegExp(`^(?:${SHOW}) (?:the |my )?(.+?)(?: list| menu)?$`, "i");
+
+/** "Open the country dropdown", "what are the options for country". */
+export function parseList(text: string): Extract<Input, { kind: "show" }> | undefined {
+  const said = withoutPoliteness(text.trim().replace(/[.?!,]+$/, ""));
+  for (const pattern of LISTS) {
+    const field = pattern.exec(said)?.[1];
+    if (field) return { kind: "show", field: fieldName(field), sure: true };
+  }
+  const field = MAYBE_LIST.exec(said)?.[1];
+  return field ? { kind: "show", field: fieldName(field), sure: false } : undefined;
+}
+
 export function parseInput(text: string): Input | undefined {
   // Keep capitals and punctuation, because they may be part of what the visitor wants to type.
   // A pause after the first word comes back as "Type. Hello".
@@ -31,6 +70,7 @@ export function parseInput(text: string): Input | undefined {
 
   if (/^undo(?: that| it| this)?$/.test(plain)) return { kind: "undo" };
   if (/^submit(?: (?:it|this|the|form|this form|the form))?$/.test(plain)) return { kind: "submit" };
+  if (/^close (?:the |this |that )?(?:list|drop ?down(?: list| menu)?|options)$/.test(plain)) return { kind: "close" };
   const move = /^(?:go to (?:the )?)?(next|previous) (?:field|box|input)$/.exec(plain);
   if (move) return { kind: "move", by: move[1] === "next" ? 1 : -1 };
   const key = /^(?:press|hit)(?: the)? (?:(?:arrow )?(up|down|left|right)(?: arrow)?|(.+?))(?: key)?$/.exec(plain);
@@ -42,8 +82,8 @@ export function parseInput(text: string): Input | undefined {
   const focus = /^(?:go to|click(?: on)?|select|focus(?: on)?|open|tap(?: on)?) (.+)$/i.exec(said)?.[1];
   if (focus && FIELD_WORD.test(focus)) return { kind: "focus", field: fieldName(focus) };
 
-  const check = /^(?:(tick|check|enable|turn on|switch on)|(untick|uncheck|disable|turn off|switch off)) (.+)$/i.exec(said);
-  if (check) return { kind: "check", on: Boolean(check[1]), name: check[3]!.replace(/ (?:check ?box|box|option|switch)$/i, "") };
+  const check = parseCheck(said);
+  if (check?.sure) return check;
 
   const set = /^(?:set|change|make|fill(?: in| out)?|update) (.+)$/i.exec(said)?.[1];
   if (set) {

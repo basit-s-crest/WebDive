@@ -1,9 +1,11 @@
 import { existsSync } from "node:fs";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { extname, join } from "node:path";
+import { homedir } from "node:os";
+import { dirname, extname, join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { RouteParam } from "@webdive/manifest";
+import { readFeatures } from "./features.js";
 import { clean, isAssetPath, normalizePath, type PageLink } from "./page.js";
 
 export interface CodeRoute {
@@ -17,6 +19,8 @@ export interface SourceInfo {
   routes: CodeRoute[];
   /** Links written in the code, whose text says what people call a page. */
   links: PageLink[];
+  /** What each page offers, by address: the buttons, tabs and menu items of the page and of the components it uses. */
+  features: Map<string, string[]>;
   /** Every route CodeGraph reported and what we did with it, kept for checkpoints. */
   decisions: RouteDecision[];
   warnings: string[];
@@ -33,6 +37,8 @@ interface Graph {
   indexAll(): Promise<{ success?: boolean; errors?: { message: string }[] }>;
   sync(): Promise<unknown>;
   getNodesByKind(kind: "route"): { name: string; filePath: string }[];
+  /** Not in older versions. */
+  getFileImportPairs?(): { source: string; target: string }[];
   close(): void;
 }
 interface CodeGraphClass {
@@ -61,18 +67,31 @@ async function loadCodeGraph(root: string): Promise<CodeGraphClass> {
 
 export async function readSource(root: string): Promise<SourceInfo> {
   const CodeGraph = await loadCodeGraph(root);
-  const known = CodeGraph.isInitialized(root);
-  const graph = known ? await CodeGraph.open(root) : await CodeGraph.init(root);
+  // The project may be a folder of a larger one that has an index already.
+  const above = indexedFolder(root, (dir) => CodeGraph.isInitialized(dir));
+  const graph = above ? await CodeGraph.open(above) : await CodeGraph.init(root);
+  const prefix = above ? relative(above, root).replaceAll("\\", "/") : "";
+  const inside = (file: string) => (!prefix ? file : file.startsWith(prefix + "/") ? file.slice(prefix.length + 1) : undefined);
   let nodes: { name: string; filePath: string }[];
+  let uses: { source: string; target: string }[];
+  let current = true;
   try {
-    if (known) await graph.sync();
+    if (above) current = await refresh(graph);
     else await graph.indexAll();
-    nodes = graph.getNodesByKind("route").map(({ name, filePath }) => ({ name, filePath }));
+    nodes = graph.getNodesByKind("route").flatMap(({ name, filePath }) => {
+      const file = inside(filePath);
+      return file === undefined ? [] : [{ name, filePath: file }];
+    });
+    uses = (graph.getFileImportPairs?.() ?? []).flatMap(({ source, target }) => {
+      const [from, to] = [inside(source), inside(target)];
+      return from === undefined || to === undefined ? [] : [{ source: from, target: to }];
+    });
   } finally {
     graph.close();
   }
 
   const { pages, decisions, warnings } = pageRoutes(await joinDjango(root, nodes));
+  if (!current) warnings.push("CodeGraph was busy updating its index, so the newest changes in the code may be missing. Scan again in a minute.");
   const perFile = new Map<string, number>();
   for (const page of pages) perFile.set(page.filePath, (perFile.get(page.filePath) ?? 0) + 1);
   const routes = await Promise.all(pages.map(async ({ path, params, filePath }) => {
@@ -80,7 +99,32 @@ export async function readSource(root: string): Promise<SourceInfo> {
     const code = perFile.get(filePath) === 1 ? await readFile(join(root, filePath), "utf8").catch(() => "") : "";
     return { path, params, ...pageNames(code) };
   }));
-  return { routes, links: routes.length ? await readLinks(root) : [], decisions, warnings };
+  // A file with many routes says what the site offers, not what one page does.
+  const own = pages.filter((page) => perFile.get(page.filePath) === 1).map(({ path, filePath }) => ({ path, file: filePath }));
+  const features = await readFeatures({ pages: own, uses, read: (file) => readFile(join(root, file), "utf8") });
+  return { routes, links: routes.length ? await readLinks(root) : [], features, decisions, warnings };
+}
+
+/** Updates the index. An editor may be doing the same, so wait for that a little. False when it stays busy. */
+export async function refresh(graph: Pick<Graph, "sync">, wait = 1500): Promise<boolean> {
+  for (let tries = 0; tries < 4; tries++) {
+    try {
+      await graph.sync();
+      return true;
+    } catch (error) {
+      if (!/lock/i.test((error as Error).name + (error as Error).message)) throw error;
+      await new Promise((go) => setTimeout(go, wait));
+    }
+  }
+  return false;
+}
+
+/** The nearest folder with an index, going up. Never the home folder: that is not a project. */
+function indexedFolder(from: string, has: (dir: string) => boolean): string | undefined {
+  for (let dir = from; ; dir = dirname(dir)) {
+    if (dir === homedir() || dirname(dir) === dir) return undefined;
+    if (has(dir)) return dir;
+  }
 }
 
 /**

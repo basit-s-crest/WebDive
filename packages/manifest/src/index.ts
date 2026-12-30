@@ -19,10 +19,12 @@ export const routeSchema = z.strictObject({
   description: z.string().optional(),
   synonyms: z.array(z.string().min(1)).default([]),
   params: z.array(paramSchema).default([]),
+  /** What a visitor can do there, such as "Export" or "Add person". Several pages can have the same one. */
+  features: z.array(z.string().min(1)).default([]),
   /** Where the route came from. `manual` routes are never removed by a scan. */
   source: z.enum(["code", "crawl", "files", "manual"]),
   /** Fields edited by a person, which a scan must not overwrite. */
-  locked: z.array(z.enum(["title", "description", "synonyms", "params"])).default([]),
+  locked: z.array(z.enum(["title", "description", "synonyms", "params", "features"])).default([]),
 });
 
 export const actionSchema = z.strictObject({

@@ -7,7 +7,7 @@ describe("form commands", () => {
   it.each([
     ["next field", { kind: "move", by: 1 }], ["go to the previous field", { kind: "move", by: -1 }], ["press enter", { kind: "key", key: "Enter" }], ["please hit the escape key", { kind: "key", key: "Escape" }],
     ["press down arrow", { kind: "key", key: "ArrowDown" }], ["press arrow up", { kind: "key", key: "ArrowUp" }], ["submit the form", { kind: "submit" }], ["Undo that.", { kind: "undo" }], ["clear this field", { kind: "clear" }], ["clear my name", { kind: "clear", field: "name" }],
-    ["go to the email field", { kind: "focus", field: "email" }], ["untick send me news", { kind: "check", on: false, name: "send me news" }], ["turn on dark mode", { kind: "check", on: true, name: "dark mode" }],
+    ["go to the email field", { kind: "focus", field: "email" }], ["untick send me news", { kind: "check", on: false, name: "send me news", sure: true }], ["turn on dark mode", { kind: "check", on: true, name: "dark mode", sure: true }],
   ])("%s", (said, want) => expect(parseInput(said)).toEqual(want));
 
   it("keeps capitals, and offers every way to split the sentence", () => {

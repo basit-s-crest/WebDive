@@ -18,7 +18,7 @@
     { "from": "/join", "say": "tick I agree", "understand": "I agree to the terms and conditions", "then": { "text": "\"terms\":true" } },
     { "from": "/join", "before": ["tick send me news"], "say": "untick send me news", "understand": "Send me news", "then": { "text": "\"news\":false" } },
     { "from": "/join", "say": "type Pune in city", "understand": null, "then": { "status": "choices", "text": "\"homeCity\":\"\",\"workCity\":\"\"" } },
-    { "from": "/join", "say": "type Pune in work city", "understand": "City", "then": { "text": "\"homeCity\":\"\",\"workCity\":\"Pune\"" } },
+    { "from": "/join", "say": "type Pune in work city", "understand": "Work City", "then": { "text": "\"homeCity\":\"\",\"workCity\":\"Pune\"" } },
     { "from": "/join", "before": ["type I read a lot in about you"], "say": "type mostly history", "understand": "About you", "then": { "text": "\"about\":\"I read a lot mostly history\"" } },
     { "from": "/join", "before": ["type Jon in full name"], "say": "undo that", "understand": "Full name", "then": { "text": "\"fullName\":\"\"" } },
     { "from": "/join", "before": ["type Jon in full name"], "say": "next field", "understand": "Email address", "then": {} },

@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { buildManifest } from "../../packages/scanner/src/build.js";
 import { scan } from "../../packages/scanner/src/index.js";
 import type { Page } from "../../packages/scanner/src/page.js";
-import { joinUrls, linksInCode, pageRoutes, parsePath } from "../../packages/scanner/src/source.js";
+import { joinUrls, linksInCode, pageRoutes, parsePath, refresh } from "../../packages/scanner/src/source.js";
 
 const paths = (...names: string[]) => pageRoutes(names.map((name) => ({ name, filePath: "f" }))).pages.map((p) => p.path);
 
@@ -41,6 +41,14 @@ it("joins Django addresses that are spread over files, in old and new style", ()
   const node = (filePath: string) => (name: string) => ({ name, filePath });
   const joined = joinUrls(files, [...["admin/", "shop/", "eu/", "cms/", ""].map(node("site/urls.py")), ...["", "<int:pk>/", "^by/(?P<year>[0-9]{4})/$"].map(node("shop/urls.py")), { name: "/flask", filePath: "app.py" }]);
   expect(joined.map((r) => r.name)).toEqual(["/", "/shop/", "/eu/", "/shop/<int:pk>/", "/eu/<int:pk>/", "/shop/by/<int:year>/", "/eu/by/<int:year>/", "/flask"]);
+});
+
+it("waits when the index is being updated, and does not hide other errors", async () => {
+  const locked = Object.assign(new Error("could not acquire the file lock"), { name: "LockUnavailableError" });
+  let calls = 0;
+  expect(await refresh({ sync: async () => { if (++calls < 3) throw locked; } }, 1)).toBe(true);
+  expect(await refresh({ sync: async () => { throw locked; } }, 1)).toBe(false);
+  await expect(refresh({ sync: async () => { throw new Error("disk full"); } }, 1)).rejects.toThrow("disk full");
 });
 
 it("finds link names in templates and menus", () => {

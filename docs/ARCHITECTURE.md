@@ -40,7 +40,19 @@ flowchart TD
 | Task | One sentence | What was already done for it | 6 rounds |
 | Conversation | The browser tab | What was said, what was done, where, when | 10 commands, 5 minutes, 2,000 characters |
 
-The site map is a fourth, fixed kind: the names of pages, found by scanning the code or crawling the site.
+The site map is a fourth, fixed kind. For each page it has a name, what it is for, and its `features`: what a visitor can do there.
+
+### Choosing between pages
+
+The same feature is often on many pages, and a model that gets every page at once picks one of them silently. So the site map is used in three layers, like a map that is sharp where you stand:
+
+1. **The open page:** its real fields and buttons, and `page.about` with what else it has behind a menu or tab.
+2. **The pages that fit the sentence:** at most 8, with what they are for and the features that match. `plan.ts` picks them with a keyword search in the browser, in about a millisecond. Pages in the same part of the site, and pages used just before, count a little more.
+3. **All other pages:** only their names, so nothing gets out of reach. When no page fits, such as in another language, all pages are described.
+
+The server then chooses in this order: the open page, the page that was named, the only page that fits, and otherwise it asks.
+
+`features` come from the code: CodeGraph says which components a page uses, and `features.ts` reads the names of buttons, tabs and menu items in them. Common buttons such as "Save" are left out, and so is what a third of the pages has.
 
 ## Decisions
 
@@ -76,6 +88,9 @@ Model answers vary, so unit tests are not enough. Keep a list of real sentences 
 | [AgentOccam](https://arxiv.org/abs/2410.13825) | Better input and a simple list of actions, before adding more agents | |
 | [Rasa CALM](https://rasa.com/docs/learn/concepts/calm/) | The model interprets, fixed code decides what happens | Hand-written flows for each task. They would have to be made for every site |
 | [Design Patterns for Securing LLM Agents](https://arxiv.org/abs/2506.08837) | A fixed set of actions, and confirmation for sensitive ones | Its strict form, in which the model never sees page text after planning. Tasks over several pages need that text |
+| [WebNavigator](https://arxiv.org/abs/2603.20366) | Build a map of the site in advance without a language model, then search it for each request | Finding a path of clicks. Our pages open by address |
+| [PageIndex](https://github.com/VectifyAI/PageIndex) | No vectors: short summaries that a model reasons over | Asking a model to search the tree first. That is one more wait for every sentence |
+| [MiniSearch](https://github.com/lucaong/minisearch) | Used as it is, for the keyword search in the browser | |
 | [LiveKit Agents](https://docs.livekit.io/agents/models/pipelines/) and [Pipecat](https://github.com/pipecat-ai/pipecat) | Separate, replaceable parts for listening and understanding | The frameworks. They are for spoken conversations through a media server. We need no spoken answers |
 
 ## Left out on purpose

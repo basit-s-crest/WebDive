@@ -132,6 +132,8 @@ Setup, and how misheard words are fixed: [docs/SPEECH.md](docs/SPEECH.md). Deepg
 ## Adjust it
 
 - **Names:** add `synonyms` in the site map and list `"synonyms"` under that entry's `locked`, so scans keep them. Entries with `"source": "manual"` are never removed.
+- **What pages are for:** add a `description` in the site map, one short sentence per page, and list `"description"` under `locked`. With it, "where do I see who opened my emails" can find a page called Email Stats.
+- **What pages have:** a scan fills in `features`, the names of buttons, tabs and menu items, from the code of each page and the components it uses. List `"features"` under `locked` to keep your own. They are public too.
 - **Buttons:** `data-voice="Add to cart"` sets the name, `data-voice-synonyms="buy this"` adds phrases, `data-voice-destructive` asks first.
 - **Fields:** `data-voice` and `data-voice-synonyms` name a field too.
 - **Off limits:** `data-voice-off` stops voice from clicking or filling in anything inside that element.
@@ -162,7 +164,7 @@ By default the rules go first, and your server is asked about the rest. Add `dat
 - `cards` are choices drawn as cards with a title and a description, in the order of the page, so that "the second option" has a meaning. Lists of more than 8 are left out.
 - `current` is the field in use, and values that voice wrote are included. Values typed by hand are not.
 - `page` also has the pop-up in front (`dialog`), the open `tab` and the `step` of a wizard, when the page marks them for screen readers.
-- `pagesAbout` says what pages are for, by name. It comes from `description` in the site map, one short sentence per page. With it, "where do I see who opened my emails" can find a page called Email Stats.
+- `pagesAbout` says what pages are for and what they have, by name: "People who can sign in. Has: Create user, Export". It comes from `description` and `features` in the site map. On a site with more than 12 pages it covers the 8 that fit the sentence best, and `pages` lists the names of all of them, the likely ones first. `page.about` says the same about the open page.
 - Several sentences can be said in a row. They are done in order.
 
 A language model takes seconds, not milliseconds, and costs money per sentence.

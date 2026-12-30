@@ -19,9 +19,9 @@ function go(path) { history.pushState({}, "", path); app.innerHTML = '<div aria-
 function save() { if (a.value.length > 3) document.title = "saved " + a.value; else { a.setAttribute("aria-invalid", "true"); why.textContent = "Must be longer"; } }
 app.innerHTML = pages[location.pathname]; addEventListener("webdive:navigate", (e) => { e.preventDefault(); go(e.detail.path); });
 </script>`;
-const map = { version: 1, routes: [{ path: "/users", title: "Users", description: "People who can sign in", synonyms: [], params: [] }], actions: [] };
+const SMALL = { version: 1, routes: [{ path: "/users", title: "Users", description: "People who can sign in", synonyms: [], params: [] }], actions: [] };
 
-async function open(answers: object[], path = "/", wait = 5) {
+async function open(answers: object[], path = "/", wait = 5, map: object = SMALL) {
   const page = await (await browser.newContext()).newPage();
   await page.route("http://site.test/**", (route) => { const url = route.request().url(); return route.fulfill(url.endsWith(".js") ? { contentType: "text/javascript", body: script } : url.endsWith("/map") ? { json: map } : { contentType: "text/html", body: `<!doctype html><html lang="en"><body>${APP}<script src="/webdive.js" data-manifest="/map"></script></body></html>` }); });
   await page.goto(`http://site.test${path}`);
@@ -46,6 +46,18 @@ describe.concurrent("a task over several pages", () => {
     expect(await asked()).toHaveLength(0);
     await say("where are the people that can sign in");
     expect((await asked())[0]).toMatchObject({ pages: ["Users"], pagesAbout: { Users: "People who can sign in" } });
+  });
+
+  it("sends the pages that fit, what the open page has, and only the names of the rest", async () => {
+    const route = (path: string, title: string, description: string, features: string[] = []) => ({ path, title, description, features, synonyms: [], params: [] });
+    const { say, asked } = await open([{ steps: [], say: "Which one?" }], "/users", 5, { version: 1, actions: [], routes: [
+      route("/users", "Users", "People who can sign in", ["Merge accounts"]), route("/a", "Deal labels", "Labels for deals", ["Create label"]), route("/b", "Person labels", "Labels for people", ["Create label"]),
+      ...Array.from({ length: 12 }, (_, i) => route(`/x${i}`, `Other ${i}`, "Not about this")) ] });
+    expect(await say("please create a label")).toMatchObject({ message: "Which one?" });
+    const [request] = await asked();
+    expect(request).toMatchObject({ page: { about: "People who can sign in. Has: Merge accounts" }, alike: ["Deal labels", "Person labels"], pagesAbout: { "Deal labels": "Labels for deals. Has: Create label", "Person labels": "Labels for people. Has: Create label" } });
+    expect(request.pages).toHaveLength(15);
+    expect(Object.keys(request.pagesAbout)).toHaveLength(2);
   });
 
   it("does each part on the page it belongs to", async () => {

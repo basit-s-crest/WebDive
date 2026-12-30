@@ -71,13 +71,14 @@ describe.concurrent("controls that sites draw themselves", () => {
     expect(await page.locator("#status").textContent()).toBe("Under Contract");
   });
 
-  it("offers what a dropdown has when the word is not in it, and closes it", async () => {
+  it("offers what a dropdown has when the word is not in it, and leaves it open to choose from", async () => {
     const page = await open(DROPDOWN);
     expect(await run(page, "set status to banana")).toMatchObject({ status: "choices", choices: ["Active", "Under Contract", "Closed"] });
     expect(await page.locator("#status").textContent()).toBe("Any");
-    expect(await page.locator("#list").count()).toBe(0);
+    expect(await page.locator("#list").count()).toBe(1);
     await run(page, "the third one");
     await expect.poll(() => page.locator("#status").textContent()).toBe("Closed");
+    expect(await page.locator("#list").count()).toBe(0);
   });
 
   it("fills in a date made of a separate month, day and year", async () => {

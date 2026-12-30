@@ -1,13 +1,15 @@
 // Carries out form and key commands on the page.
 import { isDestructiveLabel } from "@webdive/manifest/safety";
-import { all, around, findSearchBox, flash, isVisible, nameOf, press as pressMouse, reachable, submitSearch, usable } from "./dom.js";
+import { all, around, closeList, findSearchBox, flash as outline, isVisible, nameOf, press as pressMouse, reachable, submitSearch, usable, openDropdown } from "./dom.js";
 import type { Result } from "./engine.js";
-import { choicesIn, fieldOf, isChoice, isCombo, isDateGroup, isField, isMultiline, isOn, OFF, optionsOf, pageFields, pickFrom, read, TOGGLES, typeOf, write, writeDate, type Editable, type Field, type Option, type Toggle } from "./fields.js";
+import { findChecks, inParts, isOn, isPartly, pageChecks, seenBox, type Check } from "./checks.js";
+import { boxOf, choicesIn, fieldOf, isChoice, isCombo, isDateGroup, isField, knownOptions, isMultiline, OFF, openList, optionsOf, pageFields, pickFrom, read, takesSeveral, TOGGLES, typeOf, write, writeDate, type Editable, type Field, type Option, type Toggle } from "./fields.js";
 import { named } from "./named.js";
+import { optionsBehind } from "./peek.js";
 import { missing, spot, withoutName, type Part } from "./phrases.js";
 import type { AssistRequest } from "./assist.js";
 import { ORDERS, RESPELL, spelled } from "./spelling.js";
-import { parseInput, toFieldValue, type Input, type Key } from "./input.js";
+import { parseCheck, parseInput, parseList, toFieldValue, type Input, type Key } from "./input.js";
 
 export interface FormStep {
   type: "fill" | "choose" | "check" | "field" | "key" | "submit" | "undo" | "blocked" | "choices" | "search" | "none";
@@ -15,10 +17,18 @@ export interface FormStep {
   run: () => Result;
   /** Ask this first. */
   ask?: string;
+  /** Clear enough to do without asking the server. */
+  sure?: boolean;
 }
 
 const done = (message: string, effect: Result["effect"] = "fill"): Result => ({ status: "done", message, effect });
 const none = (message: string): Result => ({ status: "none", message });
+/** Shows where something happens. A list that is open for another field closes first. */
+const flash = (element: HTMLElement) => { closeList(element); outline(element); };
+/** Short lists are shown by the logo when a page cannot open them by script. */
+const SHORT = 8;
+/** The page draws a new state a moment later, and the next press must see it. */
+const drawn = (result: Result): Promise<Result> => new Promise((go) => setTimeout(() => go(result), 60));
 /** How long after naming a field the next words are for that field. */
 const WAIT = 20_000;
 
@@ -41,7 +51,7 @@ export class Forms {
   }
 
   get current(): Editable | undefined {
-    return this.#current?.isConnected && isVisible(this.#current) ? this.#current : undefined;
+    return this.#current?.isConnected && isVisible(boxOf(this.#current)) ? this.#current : undefined;
   }
 
   /** Name of the first field voice can fill, for the examples. */
@@ -56,12 +66,22 @@ export class Forms {
     const field = emptied && this.clear(emptied);
     if (field) return field;
     if (letters && this.current) return this.#put(fieldOf(this.current), letters);
+    const list = parseList(text);
+    const shown = list?.sure ? this.list(list.field, 0.8) : undefined;
+    if (shown) return shown;
     const input = parseInput(text);
+    // "Select Ann Lee" is about the box in front of her name, not the link to her page.
+    const picked = parseCheck(text);
+    const open = openDropdown();
+    if (picked && !picked.sure && picked.on !== undefined && (!open || takesSeveral(open))) {
+      const step = this.#check(picked.name, true, 0.93);
+      if (step) return step;
+    }
     if (!input) return undefined;
     switch (input.kind) {
       case "fill": return this.#fill(input);
       case "choose": return this.#choose(input);
-      case "check": return this.#check(input);
+      case "check": return this.#check(input.name, input.on, 0.75) ?? (input.on ? this.#choose({ kind: "choose", pairs: [], value: input.name }) : input.on === false ? this.#unpick(input.name) : undefined);
       case "clear": {
         const found = input.field === undefined ? this.#currentField() : this.#find(input.field);
         if (Array.isArray(found)) return this.#which(found, (field) => this.#set(field, ""));
@@ -73,11 +93,25 @@ export class Forms {
         if (Array.isArray(found)) return this.#which(found, (field) => this.#focus(field));
         return found ? this.#focus(found) : undefined;
       }
+      case "show": return undefined;
+      case "close": return openDropdown() && { type: "key", target: "Escape", run: () => { closeList(); return done("Closed the list", "press"); } };
       case "move": return this.#move(input.by);
       case "key": return this.#key(input.key);
       case "submit": return this.#submit();
       case "undo": return this.#undoLast();
     }
+  }
+
+  /** "Open country" when there is a dropdown called that. A page or a button can have the same name. */
+  maybeList(text: string): FormStep | undefined {
+    const asked = parseList(text);
+    return asked && this.list(asked.field, 0.97);
+  }
+
+  /** Opens the dropdown with this name. */
+  list(name: string, least = 0.97): FormStep | undefined {
+    const { items } = named(pageFields(this.own).filter((f) => !f.blocked && (f.element instanceof HTMLSelectElement || isCombo(f.element))), name, least);
+    return items.length > 1 ? this.#which(items, (field) => this.#focus(field)) : items[0] && this.#focus(items[0]);
   }
 
   /**
@@ -100,6 +134,10 @@ export class Forms {
   /** Undefined when the page has no such field. */
   fill(name: string, value: string): FormStep | undefined {
     const { items } = named(pageFields(this.own), name, 0.85);
+    if (/^(?:on|off)$/i.test(value)) {
+      const box = findChecks(name, this.own, 0.9);
+      if (box?.checks.length === 1 && (!items.length || box.score >= 0.97)) return this.#check(name, /on/i.test(value), 0.9);
+    }
     const dropped = /^remove (.+)$/i.exec(value)?.[1];
     if (dropped && items[0] && !items[0].blocked && !read(items[0].element).toLowerCase().includes(dropped.toLowerCase())) {
       return { type: "none", run: () => none(`I can't find "${dropped}" in ${items[0]!.label}`) };
@@ -140,28 +178,45 @@ export class Forms {
 
   /** The field in use. What is in it is only given when voice wrote it, never what was typed by hand. */
   inUse(): { field: string; value?: string; waiting?: boolean } | undefined {
-    const waiting = this.#waiting && performance.now() < this.#waiting.until && this.#waiting.field.element.isConnected ? this.#waiting.field : undefined;
+    const waiting = this.#awaited();
     const field = waiting ?? this.#currentField();
     if (!field || field.blocked) return undefined;
     return { field: field.label.slice(0, 80), ...this.#mine(field.element), ...(waiting && { waiting: true }) };
   }
 
+  /** The boxes with a name of their own. Names from a row or a card can be people, so those stay here. */
+  #boxes(): AssistRequest["fields"] {
+    return pageChecks(this.own).filter((c) => !c.borrowed && !c.row && !c.element.matches("button")).map((c) => ({ name: c.label.slice(0, 80), kind: "checkbox" }));
+  }
+
   /** The fields voice can fill, without what is in them. */
   describe(values = false): AssistRequest["fields"] {
-    return pageFields(this.own).filter((f) => !f.blocked).slice(0, 60).map(({ element, label }) => {
-      const options = element instanceof HTMLSelectElement ? optionsOf(element).map((o) => o.label) : isChoice(element) ? choicesIn(element).map(nameOf) : [];
+    return [...this.#describeFields(values), ...this.#boxes()].slice(0, 60);
+  }
+
+  #describeFields(values: boolean): AssistRequest["fields"] {
+    return pageFields(this.own).filter((f) => !f.blocked).slice(0, 60).map((field) => {
+      const { element, label } = field;
+      const options = element instanceof HTMLSelectElement ? optionsOf(element).map((o) => o.label) : isChoice(element) ? choicesIn(element).map(nameOf) : knownOptions(field);
       const kind = options.length || isCombo(element) ? "choice" : isDateGroup(element) ? "date" : typeOf(element) === "textarea" ? "text" : typeOf(element);
-      return { name: label.slice(0, 80), kind, ...(options.length && { options: options.slice(0, 20) }), ...(values && this.#mine(element)) };
+      return { name: label.slice(0, 80), kind, ...(options.length && { options: options.slice(0, 20).map((o) => o.slice(0, 100)) }), ...(values && this.#mine(element)) };
     });
   }
 
   /** The field that was named a moment ago gets these words. */
   answer(text: string): FormStep | undefined {
-    const waiting = this.#waiting;
-    if (!waiting || performance.now() > waiting.until || !waiting.field.element.isConnected || /^(?:please|ok|okay|um|uh)[.?!]?$/i.test(text.trim())) return undefined;
+    const field = this.#awaited();
+    if (!field || /^(?:please|ok|okay|um|uh)[.?!]?$/i.test(text.trim())) return undefined;
     // In a message, "remove the old tiles" can be the text itself.
-    if (ORDERS.test(text.trim()) && !isMultiline(waiting.field.element)) return undefined;
-    return this.#put(waiting.field, text.trim().replace(/[.?!,]+$/, ""));
+    if (ORDERS.test(text.trim()) && !isMultiline(field.element)) return undefined;
+    return this.#put(field, text.trim().replace(/[.?!,]+$/, ""));
+  }
+
+  /** Someone looking through an open list can take longer. */
+  #awaited(): Field | undefined {
+    if (!this.#waiting?.field.element.isConnected) return undefined;
+    const { field, until } = this.#waiting;
+    return performance.now() < until || openDropdown() === field.element ? field : undefined;
   }
 
   /** The next words are for this field. */
@@ -271,11 +326,21 @@ export class Forms {
     const spoken = (typeOf(element) === "text" && spelled(words)) || words;
     if (/^(?:my|the) (?:first |last |full )?name$/i.test(spoken)) return { type: "none", target: label, run: () => ({ ...none(`Say the name too, such as: ${label.replace(/\W+$/, "").toLowerCase()} John`), notice: true }) };
     if (element instanceof HTMLSelectElement) return spoken ? this.#pick(optionsOf(element), spoken, label) : { type: "none", target: label, run: () => none(`Say what to choose for ${label}`) };
-    if (isCombo(element) && spoken) return this.#pickDrawn(field, spoken);
+    const parts = inParts(spoken);
+    if (isCombo(element) && spoken) {
+      const options = optionsBehind(element).map((name) => ({ names: [name] }));
+      if (parts.length > 1 && !named(options, spoken, 0.9).items.length && takesSeveral(element)) return this.#several(parts.map((part) => this.#pickDrawn(field, part)));
+      return this.#pickDrawn(field, spoken);
+    }
     if (isChoice(element)) {
       const options = choicesIn(element).map((e): Toggle => ({ element: e, label: nameOf(e), names: [nameOf(e)] }));
       const { items: [option] } = named(options, spoken);
-      const press = ({ element: button, label: name }: Toggle): Result => { flash(button); pressMouse(button); return done(`${label}: ${name}`); };
+      // Pressing one that is on already would take it off.
+      const press = ({ element: button, label: name }: Toggle): Result => { flash(button); if (!isOn(button)) pressMouse(button); const result = done(`${label}: ${name}`); return { ...result, later: drawn(result) }; };
+      const each = parts.map((part) => named(options, part).items[0]);
+      if (!named(options, spoken, 0.9).items.length && parts.length > 1 && each.every((o) => o !== undefined) && !element.querySelector("[role=radio], input")) {
+        return this.#several(each.map((o) => ({ type: "choose", target: o!.label, run: () => press(o!) })));
+      }
       return { type: "choose", target: label, run: () => (option ? press(option) : { status: "choices", message: `Which ${label}?`, choices: options.slice(0, 4).map((o) => ({ label: o.label, run: () => press(o) })) }) };
     }
     if (isDateGroup(element)) {
@@ -319,18 +384,19 @@ export class Forms {
   }
 
   /** A dropdown the site draws itself has to open first, so the outcome comes later. */
-  #pickDrawn(field: Field, spoken: string): FormStep {
+  #pickDrawn(field: Field, spoken: string, on = true): FormStep {
     const { element, label } = field;
     return {
       type: "choose", target: label,
       run: () => {
         flash(element);
         this.#current = element;
-        const later = pickFrom(element, spoken).then(({ picked, offered, free }): Result => {
-          if (picked !== undefined) return done(`${label}: ${picked}`.slice(0, 120));
+        const later = pickFrom(element, spoken, on).then(({ picked, offered, free }): Result => {
+          if (picked !== undefined) return done(`${label}: ${on ? "" : "not "}${picked}`.slice(0, 120));
           if (free) return done(`${label}: ${spoken}`.slice(0, 120));
           if (!offered.length) return none(`${label} has no "${spoken}"`);
-          return { status: "choices", message: `Which ${label}?`, choices: offered.slice(0, 4).map((option) => ({ label: option, run: () => this.#pickDrawn(field, option).run() })) };
+          this.#waiting = { field, until: performance.now() + WAIT };
+          return { status: "choices", message: `Which ${label}?`, choices: offered.slice(0, 4).map((option) => ({ label: option, run: () => this.#pickDrawn(field, option, on).run() })) };
         });
         return { ...done(`Choosing ${spoken}`), later };
       },
@@ -359,8 +425,18 @@ export class Forms {
       if (items[0]) return this.#set(items[0], pair.value);
     }
     // "Choose India" without naming the field: only when exactly one dropdown offers it.
-    const { items } = named(selects.filter((f) => !f.blocked && f.element instanceof HTMLSelectElement).flatMap((f) => optionsOf(f.element as HTMLSelectElement)), value, 0.9);
-    return items.length === 1 ? this.#select(items[0]!) : undefined;
+    const open = selects.filter((f) => !f.blocked);
+    const drawn = open.flatMap((field) => knownOptions(field).map((label) => ({ field, label, names: [label] })));
+    const { items } = named([...open.flatMap((f) => (f.element instanceof HTMLSelectElement ? optionsOf(f.element) : [])), ...drawn], value, 0.9);
+    const [only] = items;
+    return items.length !== 1 || !only ? undefined : "field" in only ? this.#pickDrawn(only.field, only.label) : this.#select(only);
+  }
+
+  /** "Uncheck hotel" while its list is closed. */
+  #unpick(value: string): FormStep | undefined {
+    const lists = pageFields(this.own).filter((f) => !f.blocked && isCombo(f.element) && takesSeveral(f.element));
+    const { items: [only, ...more] } = named(lists.flatMap((field) => optionsBehind(field.element).map((label) => ({ field, label, names: [label] }))), value, 0.9);
+    return only && !more.length ? this.#pickDrawn(only.field, only.label, false) : undefined;
   }
 
   #pick(options: Option[], spoken: string, label: string): FormStep {
@@ -389,34 +465,69 @@ export class Forms {
     };
   }
 
-  #check({ on, name }: Extract<Input, { kind: "check" }>): FormStep | undefined {
-    const toggles = all<HTMLElement>(TOGGLES)
-      .filter((e) => !this.own?.contains(e) && !around(e, OFF) && !e.matches(":disabled, [aria-disabled=true]") && usable(e) && reachable(e))
-      .map((element): Toggle => ({ element, label: nameOf(element), names: [nameOf(element)] })).filter((t) => t.label);
-    const { items } = named(toggles, name);
-    const step = ({ element, label }: Toggle): FormStep => ({
-      type: "check", target: label,
-      run: () => {
-        const short = label.length > 50 ? `${label.slice(0, 47)}…` : label;
-        if (isOn(element) === on) return done(`${short} is already ${on ? "on" : "off"}`);
-        flash(element);
-        pressMouse(element);
-        return done(`${on ? "Turned on" : "Turned off"}: ${short}`);
-      },
-    });
-    if (items.length > 1) return { type: "choices", run: () => ({ status: "choices", message: "Which one?", choices: items.slice(0, 4).map((t) => ({ label: t.label, run: () => step(t).run() })) }) };
-    return items[0] && step(items[0]);
+  /** A button of the server's answer that is really a box: "select" must not turn it off. */
+  box(name: string, text: string): FormStep | undefined {
+    const [check, ...more] = pageChecks(this.own).filter((c) => c.label === name);
+    if (!check || more.length) return undefined;
+    const off = /\b(?:un|de)[ -]?(?:select|tick|check)|\b(?:turn|switch) off|\b(?:disable|remove|unmark)\b/i.test(text);
+    return this.#turn(check, off ? false : /\b(?:select|choose|pick|tick|check|mark|add|include|enable|set|turn on|switch on)\b/i.test(text) || !isOn(check.element));
   }
 
-  #focus({ element, label }: Field): FormStep {
-    return { type: "field", target: label, run: () => { flash(element); element.focus(); this.#current = element; this.#waiting = { field: fieldOf(element), until: performance.now() + WAIT }; return done(label); } };
+  /** Turns boxes on or off. Without `on`, it changes them. */
+  #check(name: string, on: boolean | undefined, least: number): FormStep | undefined {
+    const found = findChecks(name, this.own, least);
+    if (!found) return undefined;
+    const sure = found.score >= 0.9;
+    const steps = (checks: Check[]) => checks.map((check) => this.#turn(check, on ?? !isOn(check.element)));
+    if (found.unclear) return { type: "choices", sure, run: () => ({ status: "choices", message: "Which one?", choices: found.unclear!.slice(0, 4).map((c) => ({ label: c.names.length > 1 ? c.names.slice(0, 2).join(", ").slice(0, 80) : c.label, run: () => steps([c])[0]!.run() })) }) };
+    const [only, ...more] = steps(found.checks);
+    return more.length ? { ...this.#several([only!, ...more]), type: "check", sure } : only && { ...only, sure };
+  }
+
+  #turn({ element, label, whole }: Check, on: boolean): FormStep {
+    const short = label.length > 50 ? `${label.slice(0, 47)}…` : label;
+    return {
+      type: "check", target: label,
+      run: () => {
+        if (isOn(element) === on && !isPartly(element)) return done(`${short} is already ${on ? "on" : "off"}`);
+        closeList(element);
+        outline(seenBox(element) ?? element);
+        pressMouse(element);
+        const result = done(`${on ? "Turned on" : "Turned off"}: ${short}`);
+        // Some boxes for "all" first turn everything on.
+        const later = drawn(result).then((): Result => {
+          if (whole && element.isConnected && isOn(element) !== on) pressMouse(element);
+          return result;
+        });
+        return { ...result, later };
+      },
+    };
+  }
+
+  /** The next words are for this field. A dropdown shows what there is to choose. */
+  #focus({ element, label }: Field, open = true): FormStep {
+    return {
+      type: "field", target: label,
+      run: () => {
+        flash(element);
+        const drawn = open && isCombo(element) && element !== findSearchBox();
+        if (drawn) openList(element);
+        else element.focus();
+        this.#current = element;
+        this.#waiting = { field: fieldOf(element), until: performance.now() + WAIT };
+        const options = open && element instanceof HTMLSelectElement ? optionsOf(element) : [];
+        // Browsers only let a real click open their own dropdowns.
+        if (options.length && options.length <= SHORT) return { status: "choices", message: label, choices: options.map((o) => ({ label: o.label, run: () => this.#select(o, label).run() })) };
+        return done(label);
+      },
+    };
   }
 
   #move(by: 1 | -1): FormStep {
     const fields = pageFields(this.own);
     const at = fields.findIndex((f) => f.element === this.current);
     const next = fields[at < 0 ? (by > 0 ? 0 : fields.length - 1) : at + by];
-    return next ? this.#focus(next) : { type: "none", run: () => none(fields.length ? "There are no more fields" : "There are no fields here") };
+    return next ? this.#focus(next, false) : { type: "none", run: () => none(fields.length ? "There are no more fields" : "There are no fields here") };
   }
 
   #undoLast(): FormStep {
