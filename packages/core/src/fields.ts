@@ -189,9 +189,11 @@ const loading = (box: Element) => [...box.querySelectorAll("[role=progressbar], 
 
 /** Lists of people, projects and the like are for finding one, and their names stay on this device. */
 const RECORDS = /\bsearch\b|\b(?:people|persons?|contacts?|owners?|projects?|propert(?:y|ies)|clients?|users?|organi[sz]ations?|compan(?:y|ies)|tenants?|brokers?|producers?|assignees?|deals?|participants?|vendors?|recipients?|members?|agents?|customers?|patients?|employees?|names?)$/i;
+/** Whether this field is for the name of a person, a project and the like. */
+export const isRecord = ({ names }: Field) => names.some((name) => RECORDS.test(clean(name.replace(/\(.*?\)|[.…*:]+$/g, ""))));
 /** The options of a drawn dropdown that can be told to the server. */
-export function knownOptions({ element, names }: Field): string[] {
-  const options = isCombo(element) && !names.some((name) => RECORDS.test(clean(name.replace(/\(.*?\)|[.…*:]+$/g, "")))) ? optionsBehind(element) : [];
+export function knownOptions(field: Field): string[] {
+  const options = isCombo(field.element) && !isRecord(field) ? optionsBehind(field.element) : [];
   return options.length <= 20 ? options : [];
 }
 
@@ -276,8 +278,9 @@ export async function pickFrom(element: HTMLElement, spoken: string, on = true):
 }
 
 /** Returns false when the field did not accept the value. */
-export function write(element: Editable, value: string): boolean {
-  element.focus();
+/** Without `focus`, the visitor stays where they are now. */
+export function write(element: Editable, value: string, focus = true): boolean {
+  if (focus) element.focus();
   if (!("value" in element)) {
     // Rich text editors keep their own copy, so change them the way typing does.
     getSelection()?.selectAllChildren(element);

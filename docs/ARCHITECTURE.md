@@ -62,7 +62,7 @@ The server then chooses in this order: the open page, the page that was named, t
 
 **The model picks, it does not act.** It can only choose from seven kinds of steps, and only name things that are on the page. It never writes code or selectors.
 
-**Simple commands stay local.** They take milliseconds, cost nothing and work when the model is down.
+**Simple commands stay local.** They take milliseconds, cost nothing and work when the model is down. They still wait for an earlier sentence that the model is working on, so "press enter" never sends a half-filled form.
 
 **One model call per round.** Separate planner and navigator agents make more calls. A person who is speaking will not wait for that.
 

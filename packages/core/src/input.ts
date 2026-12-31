@@ -106,6 +106,42 @@ export function parseInput(text: string): Input | undefined {
   return undefined;
 }
 
+/** What to put where, and whether the sentence starts with a verb such as "type". */
+export interface Plain { field: string; value: string; verb: boolean; /** Take the place of what is there. */ replace: boolean }
+
+/** The few ways to say it that need no interpretation: "type John in first name", "set city to Pune", "first name John". */
+export function plainly(text: string): Plain[] {
+  const said = withoutPoliteness(text.trim().replace(/[.?!,]+$/, ""));
+  const typed = /^(?:type|write|enter|put|fill)(?: in)? (.+) (?:in|into) (.+)$/i.exec(said);
+  const set = /^(?:set|change|update|make|fill(?: in)?) (.+?) (?:to|with|as) (.+)$/i.exec(said);
+  const into = /^(?:in|into) (.+?) (?:type|write|enter|put|add|fill|select|choose) (.+)$/i.exec(said);
+  const chosen = /^(?:select|choose|pick) (.+) (?:in|for|from|as) (.+)$/i.exec(said);
+  const found: Plain[] = [];
+  if (set) found.push({ field: set[1]!, value: set[2]!, verb: true, replace: true });
+  if (typed) found.push({ field: typed[2]!, value: typed[1]!, verb: true, replace: /^fill/i.test(said) });
+  if (into) found.push({ field: into[1]!, value: into[2]!, verb: true, replace: false });
+  if (chosen) found.push({ field: chosen[2]!, value: chosen[1]!, verb: true, replace: true });
+  if (!found.length) {
+    // Without a verb it could be about anything, so only a name of several words and a short value count.
+    const tokens = said.replace(/[,:;](?= )/g, "").split(/\s+/);
+    for (let at = 2; at < tokens.length; at++) {
+      const value = tokens.slice(at).join(" ").replace(/^(?:is|to|as) (?=.)/i, "");
+      if (value.split(" ").length <= 3) found.push({ field: tokens.slice(0, at).join(" "), value, verb: false, replace: false });
+    }
+  }
+  return found.map((p) => ({ ...p, field: fieldName(p.field), value: p.value.trim() }));
+}
+
+/** Corrections, references to something else, and more than one thing in a sentence. */
+const TRICKY = /\b(?:and|then|also|or|no|not|sorry|actually|mean|meant|instead|wait|undo|remove|removed|delete|deleted|clear|erase|replace|change|same|it|that|this|again|previous|above|below|my|your|please|put|type|write|enter|in|into|to|from|um|uh)\b|\b(\p{L}+) \1\b/iu;
+/** Words that stand for a sign or a number, which a text field would get as words. */
+const STANDS_FOR = /\b(?:at|dot|dash|hyphen|underscore|slash|plus|minus|point|comma|period|full stop|new line|quote|bracket|double|triple|hash|percent|dollars?|rupees?|euros?|pounds?|hundred|thousand|lakhs?|crores?|million|billion|capitals?|uppercase|lowercase|caps|spell|spelled|letters?|for)\b|\b\p{L} \p{L}\b/iu;
+const STATE = /\b(?:is|was|are|has|required|missing|wrong|empty|blank|invalid|first|last|next|field|box|column)\b/i;
+
+/** Whether these words can be typed as they were heard. */
+export const literal = ({ value, verb }: Plain, asText: boolean): boolean =>
+  !TRICKY.test(value) && (verb || !STATE.test(value)) && !(asText && (STANDS_FOR.test(value) || digits(normalize(value)) !== normalize(value)));
+
 const fieldName = (text: string) => text.replace(FIELD_WORD, "").replace(/^(?:the|my|your|his|her|their) /i, "").trim();
 const tidy = ({ value, field }: Pair): Pair => ({ value: value.trim(), field: fieldName(field) });
 

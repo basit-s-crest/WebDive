@@ -1,15 +1,16 @@
 // Carries out form and key commands on the page.
 import { isDestructiveLabel } from "@webdive/manifest/safety";
-import { all, around, closeList, findSearchBox, flash as outline, isVisible, nameOf, press as pressMouse, reachable, submitSearch, usable, openDropdown } from "./dom.js";
+import { all, around, closeList, findSearchBox, pageElements, flash as outline, isVisible, nameOf, press as pressMouse, reachable, submitSearch, usable, openDropdown } from "./dom.js";
 import type { Result } from "./engine.js";
 import { findChecks, inParts, isOn, isPartly, pageChecks, seenBox, type Check } from "./checks.js";
-import { boxOf, choicesIn, fieldOf, isChoice, isCombo, isDateGroup, isField, knownOptions, isMultiline, OFF, openList, optionsOf, pageFields, pickFrom, read, takesSeveral, TOGGLES, typeOf, write, writeDate, type Editable, type Field, type Option, type Toggle } from "./fields.js";
+import { boxOf, choicesIn, fieldOf, isChoice, isCombo, isDateGroup, isField, isRecord, knownOptions, isMultiline, OFF, openList, optionsOf, pageFields, pickFrom, read, takesSeveral, TOGGLES, typeOf, write, writeDate, type Editable, type Field, type Option, type Toggle } from "./fields.js";
 import { named } from "./named.js";
 import { optionsBehind } from "./peek.js";
 import { missing, spot, withoutName, type Part } from "./phrases.js";
 import type { AssistRequest } from "./assist.js";
 import { ORDERS, RESPELL, spelled } from "./spelling.js";
-import { parseCheck, parseInput, parseList, toFieldValue, type Input, type Key } from "./input.js";
+import { literal, parseCheck, parseInput, parseList, plainly, toFieldValue, type Input, type Key } from "./input.js";
+import { normalize, words } from "./match.js";
 
 export interface FormStep {
   type: "fill" | "choose" | "check" | "field" | "key" | "submit" | "undo" | "blocked" | "choices" | "search" | "none";
@@ -19,6 +20,8 @@ export interface FormStep {
   ask?: string;
   /** Clear enough to do without asking the server. */
   sure?: boolean;
+  /** Done at once, but it is a name, which is easily misheard: the server may correct the spelling. */
+  verify?: boolean;
 }
 
 const done = (message: string, effect: Result["effect"] = "fill"): Result => ({ status: "done", message, effect });
@@ -61,6 +64,56 @@ export class Forms {
 
   /** Undefined when this is not a form command, so it can be matched to pages and buttons instead. */
   understand(text: string): FormStep | undefined {
+    const step = this.#understand(text);
+    return step && this.#certain(step, text);
+  }
+
+  /** Marks what needs no interpretation, so that nobody waits for the server's opinion on it. */
+  #certain(step: FormStep, text: string): FormStep {
+    if (step.sure || (step.type !== "fill" && step.type !== "choose")) return step;
+    const fields = pageFields(this.own);
+    const fitting = plainly(text).flatMap((plain) => {
+      const { items } = named(fields, plain.field, 0.97);
+      return items.length ? [{ plain, items }] : [];
+    });
+    const [{ plain, items: [field, twin] } = { plain: undefined, items: [] }, other] = fitting;
+    if (!plain || !field || twin || other || field.label !== step.target && step.type === "fill") return step;
+    const { element } = field;
+    if (field.blocked || element === findSearchBox()) return step;
+    // "Smith in last name and 5 in floor": another field in the value means there is more to it.
+    const value = ` ${words(plain.value).join(" ")} `;
+    if (fields.some((f) => f !== field && f.names.some((name) => name.length > 2 && value.includes(` ${words(name).join(" ")} `)))) return step;
+    const options = element instanceof HTMLSelectElement ? optionsOf(element).map((o) => o.label) : isChoice(element) ? choicesIn(element).map(nameOf) : isCombo(element) ? knownOptions(field) : undefined;
+    const record = isRecord(field);
+    if (options) return !record && options.filter((o) => normalize(o) === normalize(plain.value)).length === 1 ? { ...this.#set(field, plain.value), sure: true } : step;
+    const type = isDateGroup(element) ? "date" : typeOf(element);
+    const called = field.names.join(" ");
+    const really = type !== "text" ? type : /\be-?mail\b/i.test(called) ? "email" : /\b(?:phone|mobile|contact) (?:number|no)\b/i.test(called) ? "tel" : type;
+    const asText = really === "text" || really === "textarea";
+    // A date or a time in a plain text field has a form that only the site knows.
+    if (asText && !isMultiline(element) && /\b(?:date|time|dob|birth)\b/i.test(called)) return step;
+    if (record && isMultiline(element)) return step;
+    if (!literal(plain, asText && !spelled(plain.value)) || toFieldValue(really, plain.value) === undefined) return step;
+    const sure = this.#set(field, plain.value, !plain.replace && isMultiline(element));
+    return sure.type === "fill" ? { ...sure, sure: true, ...(record && asText && { verify: true }) } : step;
+  }
+
+  /** For the field that was just filled: puts a better spelling there, unless it was changed since. */
+  corrector(): (name: string, value: string) => Result | undefined {
+    const filled = this.#undo;
+    return (name, value) => {
+      if (!filled?.element.isConnected || read(filled.element) !== filled.after || value.trim() === filled.after.trim()) return undefined;
+      if (!named([fieldOf(filled.element)], name, 0.97).items.length) return undefined;
+      outline(filled.element);
+      write(filled.element, value.trim(), false);
+      const after = read(filled.element);
+      this.#written.set(filled.element, after);
+      if (this.#undo === filled) this.#undo = { ...filled, after };
+      return done(`${filled.label}: ${after}`.slice(0, 120));
+    };
+  }
+
+  #understand(text: string): FormStep | undefined {
     const letters = spelled(RESPELL.exec(text.trim())?.[1] ?? "");
     const emptied = /^(?:please )?(?:make|set|leave) (?:the |my )?(.+?) (?:to )?(?:empty|blank)[.!]?$/i.exec(text.trim())?.[1];
     const field = emptied && this.clear(emptied);
@@ -86,7 +139,11 @@ export class Forms {
         const found = input.field === undefined ? this.#currentField() : this.#find(input.field);
         if (Array.isArray(found)) return this.#which(found, (field) => this.#set(field, ""));
         if (!found) return input.field === undefined ? this.#noField() : undefined;
-        return this.#set(found, "");
+        const { element } = found;
+        const typed = "value" in element && !(element instanceof HTMLSelectElement) && !isCombo(element) && element !== findSearchBox();
+        // A button can be called "Clear notes" too.
+        const exact = typed && input.field !== undefined && !found.blocked && named([found], input.field, 0.97).items.length > 0 && !pageElements(this.own).some((e) => normalize(e.label) === normalize(text));
+        return { ...this.#set(found, ""), ...(exact && { sure: true }) };
       }
       case "focus": {
         const found = this.#find(input.field);
@@ -96,7 +153,10 @@ export class Forms {
       case "show": return undefined;
       case "close": return openDropdown() && { type: "key", target: "Escape", run: () => { closeList(); return done("Closed the list", "press"); } };
       case "move": return this.#move(input.by);
-      case "key": return this.#key(input.key);
+      case "key": {
+        const step = this.#key(input.key);
+        return step && { ...step, sure: true };
+      }
       case "submit": return this.#submit();
       case "undo": return this.#undoLast();
     }
@@ -124,7 +184,7 @@ export class Forms {
     const spotted = spot(text, fields, (f) => f.element instanceof HTMLTextAreaElement || f.element.isContentEditable);
     if (spotted && (spotted.sure || !sure)) {
       const steps = spotted.parts.map((part) => this.#part(part));
-      return steps.find((s) => s.type === "blocked") ?? (steps.length > 1 ? this.#several(steps) : steps[0]);
+      return steps.find((s) => s.type === "blocked") ?? (steps.length > 1 ? this.#several(steps) : steps[0] && this.#certain(steps[0], text));
     }
     if (sure) return undefined;
     const name = missing(text);

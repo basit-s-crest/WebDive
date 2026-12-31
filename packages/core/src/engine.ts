@@ -85,6 +85,8 @@ interface Decision {
   run: () => Result;
   /** Clear enough to do without asking the server. */
   sure?: boolean;
+  /** Do it now, and let the server correct the spelling afterwards. */
+  verify?: boolean;
 }
 
 const LOG_SIZE = 50;
@@ -129,6 +131,8 @@ export class Engine {
   /** Changes when what is still being worked out must not happen any more. */
   #epoch = 0;
   #waiting: string[] = [];
+  /** Names that are in their field already, while the server looks at the spelling. */
+  #verifying = 0;
   #spokeAt = 0;
   #alone = false;
   /** Counts commands, so an answer that comes after the next command is dropped. */
@@ -262,7 +266,7 @@ export class Engine {
 
   /** With `assistFirst`, the server decides and the rules only stand by. */
   #first(decision: Decision, versions: string[], long = 0): Decision {
-    const { understood: { type, target, considered }, run, sure } = decision;
+    const { understood: { type, target, considered }, run, sure, verify } = decision;
     if (!this.assist || !this.assistFirst || this.#pending) return decision;
     const text = versions[0] ?? decision.text;
     if (this.#waiting.length && NO.test(normalize(text))) {
@@ -270,6 +274,11 @@ export class Engine {
       return { text, understood: { type: "no", target: "what was being done" }, run: () => { this.#epoch++; return { status: "done", message: stopped > 1 ? "Okay, stopped all of it" : "Okay, stopped" }; } };
     }
     const exact = (type === "page" || type === "element") && (considered?.[0]?.score ?? 0) >= 0.97;
+    // "Press enter" must not send the form before what was said earlier is in it.
+    const sends = type === "submit" || (type === "key" && target === "Enter");
+    const early = this.#waiting.length > 0 || (sends && this.#verifying > 0);
+    if (sure && early) return this.#inOrder(decision);
+    if (verify) return { ...decision, run: () => this.#verified(decision, text, long) };
     if (INSTANT.has(type) || exact || sure) {
       // "Cancel" and leaving the page end what is still being worked out.
       if (type === "no" || type === "undo" || exact || target === "back") this.#epoch++;
@@ -277,7 +286,7 @@ export class Engine {
     }
     const request = this.#describe(text);
     if (this.#forms.inUse()) request.current = this.#forms.inUse()!;
-    if (!mayAsk(text, [...request.fields.map((f) => f.name), ...request.buttons, ...request.pages], performance.now() - this.#actedAt < 20_000, request.current?.waiting, Object.values(request.pagesAbout ?? {}))) return decision;
+    if (!mayAsk(text, [...request.fields.map((f) => f.name), ...request.buttons, ...request.pages], performance.now() - this.#actedAt < 20_000, request.current?.waiting, Object.values(request.pagesAbout ?? {}))) return sends && early ? this.#inOrder(decision) : decision;
     request.before.push(...this.#waiting.map((said) => ({ said, did: "being done now" })));
     const epoch = this.#epoch;
     return {
@@ -303,6 +312,48 @@ export class Engine {
         return { status: "done", message: "Thinking", effect: "fill", later };
       },
     };
+  }
+
+  /** Waits for what was said before it, and then looks at the page again. */
+  #inOrder(decision: Decision): Decision {
+    const { text } = decision;
+    const epoch = this.#epoch;
+    return {
+      ...decision,
+      run: () => {
+        this.#waiting.push(text);
+        const later = this.#queue.then((): Result | Promise<Result> => {
+          if (epoch !== this.#epoch) return { status: "none", message: "Okay, leaving that" };
+          this.#alone = true;
+          try {
+            const result = hold(() => this.#decide(text)).run();
+            return result.later ?? result;
+          } finally { this.#alone = false; }
+        }).finally(() => this.#waiting.splice(this.#waiting.indexOf(text), 1));
+        this.#queue = later.catch(() => undefined);
+        return { status: "done", message: "Thinking", effect: "fill", later };
+      },
+    };
+  }
+
+  /** Fills in a name at once. When the server knows a better spelling, that replaces it a moment later. */
+  #verified({ understood, run }: Decision, text: string, long: number): Result {
+    const request = this.#describe(text);
+    const result = run();
+    if (result.status !== "done") return result;
+    const correct = this.#forms.corrector();
+    const epoch = this.#epoch;
+    this.#verifying++;
+    const sound = long ? this.#options.ear?.take(Math.min(long, 15_000)) : undefined;
+    const asked = Promise.resolve(sound).catch(() => undefined).then((audio) => this.#asked(audio ? { ...request, audio } : request, ASSIST_TIME));
+    const checked = asked.then(({ steps: [step, ...more], failed }) => {
+      if (failed || epoch !== this.#epoch || step?.do !== "fill" || more.length) return;
+      const corrected = correct(step.field, step.value);
+      // Choices or a question that came up since then stay on screen.
+      if (corrected && !this.#pending && !this.#offered.length) this.#perform([], { text, ...understood, type: "assist" }, () => corrected, 0, true);
+    }).catch(() => undefined).finally(() => { this.#verifying--; });
+    this.#queue = Promise.all([this.#queue, checked]);
+    return result;
   }
 
   #act(heard: string[], { text, understood, run }: Decision, started: number): Result {
@@ -442,9 +493,10 @@ export class Engine {
     return found && { understood: { type: "chosen", target: found.label }, run: found.value as () => Result };
   }
 
-  #step({ type, target, run, ask, sure }: FormStep, text: string): Omit<Decision, "text"> {
+  #step({ type, target, run, ask, sure, verify }: FormStep, text: string): Omit<Decision, "text"> {
     return {
       ...(sure && { sure }),
+      ...(verify && { verify }),
       understood: { type, ...(target && { target }) },
       run: () => {
         const result = this.#ask(ask ?? "", ask !== undefined, run);

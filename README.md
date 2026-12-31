@@ -158,7 +158,8 @@ By default the rules go first, and your server is asked about the rest. Add `dat
 <script src="/webdive.js" data-assist="/api/voice-assist" data-assist-first data-assist-audio defer></script>
 ```
 
-- **Still done at once, without asking:** yes and no, scroll, back, undo, naming a field, and the exact name of a page or button.
+- **Still done at once, without asking:** yes and no, scroll, back, undo, naming a field, the exact name of a page or button, key presses such as "press enter", and text for a field that is clearly named, such as "set city to Pune" or "clear email".
+- **Names** of people, projects and the like are typed at once too. Your server is still asked, and a better spelling replaces the first one a moment later, unless the field was changed since.
 - **Everything else** goes to your server first. This handles sentences such as "remove the and", "no, not Ann but Anne" and "swap the first and last name". When it fails, answer `{ "failed": true }` and the rules take over.
 - **`data-assist-audio`** also sends the sentence as `audio`: up to 15 seconds of WAV in base64. Browsers often write ordinary words where a name was said, and a model that hears the sound can do better. Host `webdive-cloud.js` next to `webdive.js`. It is not used on phones, where only one listener can use the microphone.
 - `cards` are choices drawn as cards with a title and a description, in the order of the page, so that "the second option" has a meaning. Lists of more than 8 are left out.
